@@ -226,7 +226,10 @@ export class CommandsService {
      * overwritten on a guess: the add asks first, and a decline ends the add
      * right there (C4r12). A missing or zero-byte file is written without a
      * question; the question carries the path, so the author sees what is at
-     * stake.
+     * stake. The path is resolved case-insensitively, so a differently-cased
+     * file (`scripts/library/rotator.ts` for a `Rotator` add) is the same file:
+     * it is asked about and, on confirm, written on its own path — never a
+     * second file (C4r12a).
      */
     public addLibrary(entry: LibraryEntry): void {
         const target = this._selection.selected();
@@ -234,8 +237,11 @@ export class CommandsService {
         const path = this._pathOf(target);
         this.run(async () => {
             if (!this._library.isInstalled(entry)) {
-                const file = LibraryService.pathOf(entry.name);
-                const state = await this._library.fileState(entry);
+                // fileState resolves the name case-insensitively (C4r12a), so
+                // `file` is the path the author's file really has — a case
+                // variant is asked about and written on its own path, never
+                // as a second file next to it.
+                const { state, path: file } = await this._library.fileState(entry);
                 if (state === 'present') {
                     const replace = await this._dialog.confirm({
                         title: this._i18n.t('insp.libraryReplaceTitle', { name: entry.name }),

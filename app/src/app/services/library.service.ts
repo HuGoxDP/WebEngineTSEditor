@@ -50,17 +50,30 @@ export class LibraryService {
      * about to ship that source into it (C4r12): no file, an empty one, or a
      * file with something in it.
      *
+     * The name is looked up case-insensitively in the listing (refreshed first),
+     * not through `exists()`, which compares paths with strict equality: on
+     * Windows and macOS `scripts/library/rotator.ts` is the same file as
+     * `scripts/library/Rotator.ts`, not a missing one, so a case variant counts
+     * as present and the add asks (C4r12a). The resolved path comes back with
+     * the state, so the caller writes the existing path and never a second
+     * file next to it.
+     *
      * A file that is there but cannot be read counts as `present` — the size is
      * unknown, so the caller must ask rather than overwrite it blind.
      */
-    public async fileState(entry: LibraryEntry): Promise<'missing' | 'empty' | 'present'> {
-        const path = LibraryService.pathOf(entry.name);
-        if (!this._project.exists(path)) return 'missing';
+    public async fileState(entry: LibraryEntry): Promise<{ state: 'missing' | 'empty' | 'present'; path: string }> {
+        const wanted = LibraryService.pathOf(entry.name);
+        await this._project.refresh();
+        const folder = wanted.slice(0, wanted.lastIndexOf('/'));
+        const hit = this._project.list(folder).find(e => e.path.toLowerCase() === wanted.toLowerCase());
+        const path = hit?.path ?? wanted;
+        if (!hit) return { state: 'missing', path };
         try {
-            return (await this._project.readFile(path)).size === 0 ? 'empty' : 'present';
+            const state = (await this._project.readFile(path)).size === 0 ? 'empty' : 'present';
+            return { state, path };
         } catch (err) {
             console.error('[Editor]', err);
-            return 'present';
+            return { state: 'present', path };
         }
     }
 
