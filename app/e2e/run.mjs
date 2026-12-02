@@ -2828,8 +2828,13 @@ scenario("navigation: orbit, zoom, dolly, pan, look, fly — the pose never drif
     const orbited = await pose();
     check("orbit keeps the distance to the pivot", Math.abs(orbited.distance - start.distance) < 1e-3,
         `${start.distance} -> ${orbited.distance}`);
-    check("orbit moves the camera around the pivot (Δx sign)", orbited.pos.x > start.pos.x,
+    // Drag right: the camera moves to its LEFT around the pivot, as in Unity (plan DW-2.1).
+    // From (6, 6, −10) looking at the origin, its left is −x.
+    check("orbit moves the camera around the pivot (Δx sign)", orbited.pos.x < start.pos.x,
         `${start.pos.x} -> ${orbited.pos.x}`);
+    const heading = (f) => Math.atan2(f.x, f.z);
+    check("orbit right turns the view right (heading grows)", heading(orbited.fwd) > heading(start.fwd),
+        `${heading(start.fwd)} -> ${heading(orbited.fwd)}`);
 
     // DW-2.2: the wheel zooms toward the pivot; the pivot itself does not move.
     await page.mouse.move(canvas.x + 700, canvas.y + 400);
@@ -2873,6 +2878,8 @@ scenario("navigation: orbit, zoom, dolly, pan, look, fly — the pose never drif
     check("looking does not move the camera", looked.pos.x === beforeLook.pos.x && looked.pos.y === beforeLook.pos.y && looked.pos.z === beforeLook.pos.z,
         JSON.stringify(looked.pos));
     check("looking turns the forward", looked.fwd.x !== beforeLook.fwd.x);
+    check("look right turns the view right (heading grows)", heading(looked.fwd) > heading(beforeLook.fwd),
+        `${heading(beforeLook.fwd)} -> ${heading(looked.fwd)}`);
 
     /**
      * Flies for a measured window and returns the speed it covered. Measured
