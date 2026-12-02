@@ -2865,8 +2865,11 @@ scenario("navigation: orbit, zoom, dolly, pan, look, fly — the pose never drif
     const dPivot = Math.hypot(panned.pivot.x - beforePan.pivot.x, panned.pivot.y - beforePan.pivot.y, panned.pivot.z - beforePan.pivot.z);
     check("pan moves the pivot", dPivot > 0.05, String(dPivot));
     check("pan moves the camera by the same vector", Math.abs(dPos - dPivot) < 1e-6, `${dPos} vs ${dPivot}`);
-    check("pan keeps the forward and the distance", panned.fwd.x === beforePan.fwd.x && panned.fwd.y === beforePan.fwd.y && panned.fwd.z === beforePan.fwd.z
-        && Math.abs(panned.distance - beforePan.distance) < 1e-6, JSON.stringify(panned.fwd));
+    // Exact by construction up to float rounding: the pose is re-derived from new
+    // pivot/position values, so the last bit can differ (plan DW-2.3/2.4 tolerances).
+    const same3 = (a, b, eps) => Math.abs(a.x - b.x) < eps && Math.abs(a.y - b.y) < eps && Math.abs(a.z - b.z) < eps;
+    check("pan keeps the forward and the distance", same3(panned.fwd, beforePan.fwd, 1e-9)
+        && Math.abs(panned.distance - beforePan.distance) < 1e-6, `${JSON.stringify(beforePan.fwd)} -> ${JSON.stringify(panned.fwd)}`);
 
     // DW-2.4: RMB looks without moving; RMB + W flies along the forward.
     const beforeLook = await pose();
@@ -2875,8 +2878,8 @@ scenario("navigation: orbit, zoom, dolly, pan, look, fly — the pose never drif
     for (let i = 1; i <= 6; i++) { await page.mouse.move(canvas.x + 700 + i * 12, canvas.y + 400 + i * 3, { steps: 2 }); await page.waitForTimeout(30); }
     await page.mouse.up({ button: "right" });
     const looked = await pose();
-    check("looking does not move the camera", looked.pos.x === beforeLook.pos.x && looked.pos.y === beforeLook.pos.y && looked.pos.z === beforeLook.pos.z,
-        JSON.stringify(looked.pos));
+    check("looking does not move the camera", same3(looked.pos, beforeLook.pos, 1e-9),
+        `${JSON.stringify(beforeLook.pos)} -> ${JSON.stringify(looked.pos)}`);
     check("looking turns the forward", looked.fwd.x !== beforeLook.fwd.x);
     check("look right turns the view right (heading grows)", heading(looked.fwd) > heading(beforeLook.fwd),
         `${heading(beforeLook.fwd)} -> ${heading(looked.fwd)}`);
