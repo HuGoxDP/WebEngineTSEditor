@@ -437,7 +437,10 @@ export class SceneViewController {
 
         switch (this._mode) {
             case 'orbit':
-                this._s.yaw -= dx * ORBIT_PER_PIXEL;
+                // Drag right turns the view right, as in Unity: the forward's
+                // heading atan2(f.x, f.z) = yaw + π grows, and the camera moves
+                // to its left around the pivot.
+                this._s.yaw += dx * ORBIT_PER_PIXEL;
                 this._s.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, this._s.pitch + dy * ORBIT_PER_PIXEL));
                 this._write();
                 break;
@@ -446,7 +449,7 @@ export class SceneViewController {
                 // untouched. The pose is derived from the pivot, so the pivot is
                 // re-derived *behind* the new direction — position + offset are
                 // both carried, and the offset keeps its length.
-                const yaw = this._s.yaw - dx * ORBIT_PER_PIXEL;
+                const yaw = this._s.yaw + dx * ORBIT_PER_PIXEL;
                 const pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, this._s.pitch + dy * ORBIT_PER_PIXEL));
                 const dir = basisFromAngles(this._s.yaw, this._s.pitch);
                 const d = this._s.distance;
