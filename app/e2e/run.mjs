@@ -1050,6 +1050,10 @@ scenario("library: a failed write never deletes the author's existing file (C4r5
     await page.waitForTimeout(300);
     await page.locator(".add-list li", { hasText: "LookAtCamera" }).first().click();
     await dialogTitle(page).waitFor({ timeout: 15000 });
+    // AC-11 overlay: confirm we want to replace the author's draft.
+    await dialogButton(page, "Replace").click();
+    // Now the write fails and the error dialog appears.
+    await dialogTitle(page).waitFor({ timeout: 15000 });
     await dialogButton(page, "OK").click();
     await page.waitForTimeout(300);
     const kept = await readDisk(page, "LibraryOwned", "scripts/library/LookAtCamera.ts");
