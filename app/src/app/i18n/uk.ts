@@ -110,6 +110,8 @@ export const uk: Record<MessageKey, string> = {
     'code.changedMessage': 'Файл скрипта змінили поза редактором, а тут у вас є незбережені зміни. Перезавантажте, щоб узяти версію з диска, або залиште свою.',
     'code.overwriteTitle': 'Замінити змінений файл?',
     'code.overwriteMessage': '{path} змінили поза редактором відтоді, як ви його відкрили. Збереження замінить ту версію.',
+    'code.discardTitle': 'Відкинути незбережені зміни?',
+    'code.discardMessage': '{name} має незбережені зміни. Відкриття {path} замінить їх.',
 
     // ── viewport ────────────────────────────────────────────────────
     'vp.pivot': 'Опорна точка',
@@ -198,6 +200,9 @@ export const uk: Record<MessageKey, string> = {
     'insp.held': 'Об’єкт уже має один — об’єкт тримає лише один.',
     'insp.library': 'Бібліотека',
     'insp.libraryFailed': 'Поведінку «{name}» з бібліотеки не завантажено — перевірте помилку скрипта в Консолі.',
+    'insp.libraryReplaceTitle': 'Замінити «{name}»?',
+    'insp.libraryReplaceMessage': '{path} уже містить ваш власний код. Заміна бібліотечною версією видалить ваші зміни.',
+    'insp.libraryReplace': 'Замінити',
 
     'comp.reset': 'Скинути',
     'comp.addWaypoint': 'Додати точку',
