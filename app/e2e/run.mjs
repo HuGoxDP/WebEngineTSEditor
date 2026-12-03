@@ -2828,8 +2828,7 @@ scenario("navigation: orbit, zoom, dolly, pan, look, fly — the pose never drif
     const orbited = await pose();
     check("orbit keeps the distance to the pivot", Math.abs(orbited.distance - start.distance) < 1e-3,
         `${start.distance} -> ${orbited.distance}`);
-    // Drag right: the camera moves to its LEFT around the pivot, as in Unity (plan DW-2.1).
-    // From (6, 6, −10) looking at the origin, its left is −x.
+    // Drag right: camera moves to its left (−x from (6, 6, −10)), as in Unity.
     check("orbit moves the camera around the pivot (Δx sign)", orbited.pos.x < start.pos.x,
         `${start.pos.x} -> ${orbited.pos.x}`);
     const heading = (f) => Math.atan2(f.x, f.z);
@@ -2865,8 +2864,7 @@ scenario("navigation: orbit, zoom, dolly, pan, look, fly — the pose never drif
     const dPivot = Math.hypot(panned.pivot.x - beforePan.pivot.x, panned.pivot.y - beforePan.pivot.y, panned.pivot.z - beforePan.pivot.z);
     check("pan moves the pivot", dPivot > 0.05, String(dPivot));
     check("pan moves the camera by the same vector", Math.abs(dPos - dPivot) < 1e-6, `${dPos} vs ${dPivot}`);
-    // Exact by construction up to float rounding: the pose is re-derived from new
-    // pivot/position values, so the last bit can differ (plan DW-2.3/2.4 tolerances).
+    // Float tolerance: the pose is re-derived, the last bit can differ.
     const same3 = (a, b, eps) => Math.abs(a.x - b.x) < eps && Math.abs(a.y - b.y) < eps && Math.abs(a.z - b.z) < eps;
     check("pan keeps the forward and the distance", same3(panned.fwd, beforePan.fwd, 1e-9)
         && Math.abs(panned.distance - beforePan.distance) < 1e-6, `${JSON.stringify(beforePan.fwd)} -> ${JSON.stringify(panned.fwd)}`);

@@ -437,9 +437,7 @@ export class SceneViewController {
 
         switch (this._mode) {
             case 'orbit':
-                // Drag right turns the view right, as in Unity: the forward's
-                // heading atan2(f.x, f.z) = yaw + π grows, and the camera moves
-                // to its left around the pivot.
+                // Drag right turns the view right (Unity).
                 this._s.yaw += dx * ORBIT_PER_PIXEL;
                 this._s.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, this._s.pitch + dy * ORBIT_PER_PIXEL));
                 this._write();
