@@ -216,6 +216,17 @@ export class InspectorComponent {
     private readonly _i18n = inject(I18nService);
     public readonly multiLabel = computed(() => this._i18n.tp('insp.multi', this._selection.count()));
 
+    /**
+     * The last typed rotation, kept so a typed value (e.g. Y=270) reads back as
+     * typed even when its canonical Euler form (quaternion round-trip) differs
+     * (AC-32, inspector). `q` is what was written; the draft is valid only
+     * while the object is the same and its rotation still equals `q`. Any
+     * outside change (gizmo drag, undo) moves the quaternion and the fields
+     * fall back to the canonical value.
+     */
+    private _typed: { go: GameObject; e: EulerDeg; q: Quaternion } | null = null;
+    private readonly _typedRev = signal(0);
+
     // pos / rot / scl read the transform through plain getters, so nothing tells
     // them it changed: `go()` returns the same object on a revision bump, and a
     // computed whose input has not changed is not recomputed. They depend on the
@@ -230,8 +241,14 @@ export class InspectorComponent {
 
     public readonly rot = computed<EulerDeg>(() => {
         this._selection.revision();
+        this._typedRev();
         const g = this.go();
         if (!g) return { x: 0, y: 0, z: 0 };
+        const typed = this._typed;
+        if (typed && typed.go === g
+            && Math.abs(Quaternion.dot(typed.q, g.transform.localRotation)) > 1 - 1e-9) {
+            return typed.e;
+        }
         return InspectorComponent._quatToEulerDeg(g.transform.localRotation);
     });
 
@@ -279,14 +296,21 @@ export class InspectorComponent {
     public onRot(axis: 'x' | 'y' | 'z', value: number): void {
         const g = this.go();
         if (!g) return;
+        // A half-cleared number input sends null; there is nothing to apply.
+        if (value == null || !Number.isFinite(value)) return;
+        const cur = this.rot();
+        const e: EulerDeg = {
+            x: axis === 'x' ? value : cur.x,
+            y: axis === 'y' ? value : cur.y,
+            z: axis === 'z' ? value : cur.z,
+        };
+        // Remember exactly what was typed (AC-32): the quaternion round-trip can
+        // canonicalise Y=270 to -90, but the field must read the typed value.
+        const q = InspectorComponent._eulerDegToQuat(e);
+        this._typed = { go: g, e, q };
+        this._typedRev.update(n => n + 1);
         this._history.record('Edit Rotation', () => {
-            const cur = this.rot();
-            const e: EulerDeg = {
-                x: axis === 'x' ? value : cur.x,
-                y: axis === 'y' ? value : cur.y,
-                z: axis === 'z' ? value : cur.z,
-            };
-            g.transform.localRotation = InspectorComponent._eulerDegToQuat(e);
+            g.transform.localRotation = q;
             this._selection.notifyChanged();
         });
     }

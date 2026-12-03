@@ -185,7 +185,9 @@ export class HierarchyComponent {
     public openMenuAt(e: MouseEvent, target: GameObject | null): void {
         e.preventDefault();
         e.stopPropagation();
-        if (target) this.selection.select(target);
+        // Right-click must keep a multi-selection (AC-32): if the row is part of
+        // it, the menu's Delete/Copy act on the whole set, as in Unity.
+        if (target && !this.selection.selectedSet().has(target)) this.selection.select(target);
         this.menuItems.set(this._buildItems(target));
         this.menuX.set(e.clientX);
         this.menuY.set(e.clientY);
@@ -215,8 +217,8 @@ export class HierarchyComponent {
             { label: t('edit.paste'), shortcut: 'Ctrl+V', disabled: !this._clipboard.hasContent(), action: () => this._cmd.paste() },
             { separator: true, label: null },
             { label: t('edit.rename'), disabled: !onTarget, action: () => void this._cmd.rename(target!) },
-            { label: t('edit.duplicate'), shortcut: 'Ctrl+D', disabled: !onTarget, action: () => this._cmd.duplicate([target!]) },
-            { label: t('edit.delete'), shortcut: 'Del', disabled: !onTarget, action: () => this._cmd.deleteObjects([target!]) },
+            { label: t('edit.duplicate'), shortcut: 'Ctrl+D', disabled: !onTarget, action: () => this._cmd.duplicate(this.selection.toArray()) },
+            { label: t('edit.delete'), shortcut: 'Del', disabled: !onTarget, action: () => this._cmd.deleteObjects(this.selection.toArray()) },
             { separator: true, label: null },
             ...this._cmd.createMenu(target),
         ];
