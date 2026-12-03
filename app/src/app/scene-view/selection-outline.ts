@@ -87,17 +87,36 @@ export class SelectionOutline {
     } {
         const meshed: THREE.Object3D[] = [];
         const bare: THREE.Object3D[] = [];
-        const hasMesh = (object: THREE.Object3D): boolean => {
-            let found = false;
-            object.traverse(o => {
-                if (found) return;
-                const mesh = o as THREE.Mesh;
-                if (mesh.isMesh && mesh.geometry) found = true;
-            });
-            return found;
+        // The engine attaches a renderer's mesh as a direct child of the
+        // transform's internal object; a child GameObject's transform is also a
+        // direct child. So "has a mesh of its own" means a direct mesh child.
+        const ownMesh = (object: THREE.Object3D): boolean =>
+            object.children.some(c => (c as THREE.Mesh).isMesh && !!(c as THREE.Mesh).geometry);
+        const drawn = (o: THREE.Object3D): boolean => {
+            let node: THREE.Object3D | null = o;
+            while (node) {
+                if (node.visible === false) return false;
+                node = node.parent;
+            }
+            return true;
         };
         for (const object of objects) {
-            (hasMesh(object) ? meshed : bare).push(object);
+            if (ownMesh(object)) {
+                meshed.push(object);
+                continue;
+            }
+            // A mesh-less parent gets one proxy per visible mesh descendant
+            // (AC-32, outline), so the silhouette follows the children at their
+            // own world poses instead of a single box at the parent's pivot.
+            const descendants: THREE.Object3D[] = [];
+            object.traverse(o => {
+                if (o === object) return;
+                if ((o as THREE.Mesh).isMesh && (o as THREE.Mesh).geometry && drawn(o)) {
+                    descendants.push(o);
+                }
+            });
+            if (descendants.length > 0) meshed.push(...descendants);
+            else bare.push(object);
         }
         return { meshed, bare };
     }
@@ -225,9 +244,15 @@ export class SelectionOutline {
         const target = this._ensureTarget(size.x, size.y);
 
         // Copy each engine object's world matrix into its proxy, and its geometry.
+        // The proxy sits directly under the (identity) mask scene, so `matrix` and
+        // `matrixWorld` must both hold the source's WORLD pose: Three recomputes
+        // `matrixWorld` from the parent chain on every render
+        // (Object3D.updateMatrixWorld(force)), which would otherwise replace the
+        // copied world matrix with the source's own local one and draw a nested
+        // mesh at the wrong place (AC-32, outline).
         for (const { source, mesh } of this._proxies.values()) {
             mesh.matrixWorld.copy(source.matrixWorld);
-            mesh.matrix.copy(source.matrix);
+            mesh.matrix.copy(source.matrixWorld);
             mesh.geometry = this._geometryOf(source) ?? mesh.geometry;
         }
 
