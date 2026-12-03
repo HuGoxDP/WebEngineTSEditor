@@ -450,9 +450,12 @@ export class TransformHandles {
                 this._proxy.quaternion.clone().multiply(start.quaternion.clone().invert()),
             );
             const sin = Math.hypot(delta.x, delta.y, delta.z);
-            const angle = 2 * Math.atan2(sin, delta.w);
-            if (Math.abs(angle) < ANGLE_EPS || sin < ANGLE_EPS) return;
-            const dq = new Quaternion(delta.x, delta.y, delta.z, delta.w);
+            // A drag back to the start writes the identity delta: the write loop
+            // below then restores the start pose instead of leaving the last
+            // non-identity frame (AC-31: one undo entry for one real edit).
+            const dq = sin < ANGLE_EPS
+                ? new Quaternion(0, 0, 0, 1)
+                : new Quaternion(delta.x, delta.y, delta.z, delta.w);
             const point = this.handlePosition;
             for (const t of this._dragTargets) {
                 // Both pivot and centre drags turn about the handle's position —
@@ -490,7 +493,9 @@ export class TransformHandles {
             const uniform = dx >= dy && dx >= dz ? ratio.x : dy >= dz ? ratio.y : ratio.z;
             ratio.x = ratio.y = ratio.z = uniform;
         }
-        if (Math.abs(ratio.x - 1) < SCALE_EPS && Math.abs(ratio.y - 1) < SCALE_EPS && Math.abs(ratio.z - 1) < SCALE_EPS) return;
+        // No early-out for the all-1.0 case: a scale drag released back at the
+        // start writes the start scale and position through the loop below
+        // instead of leaving the last non-1 ratio (AC-31).
         const point = this.handlePosition;
         // The rotation the handle was seated with, captured now — before any
         // write-back moves a target. The ratio lives in the seated axes (the
