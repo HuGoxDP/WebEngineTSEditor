@@ -468,21 +468,23 @@ export class SceneViewController {
                 break;
             }
             case 'pan': {
-                // The pivot moves by the drag in the camera plane and the camera
-                // rides with it — the pose is derived, so the distance to the
-                // pivot is untouched by construction.
+                // The pivot moves in the camera plane and the camera rides with
+                // it — the pose is derived, so the distance to the pivot is
+                // untouched by construction.
                 this._updatePanScale();
-                // The world point under the cursor stays under it: the pivot
-                // moves with the drag in the camera plane (right for x, world
-                // up for y), and the camera rides along because the pose is
-                // derived from the pivot.
+                // The world point under the cursor stays under it: a drag moves
+                // the pivot opposite the cursor in the camera plane (right for x,
+                // up for y — the screen y axis is down, so world +y is −screen y),
+                // and the camera rides along because the pose is derived from the
+                // pivot.
                 const forward = this._camera ? threeDirToEngine(forwardOf(this._camera)) : { x: 0, y: 0, z: 1 };
                 // Right = forward turned +90° about +Y in engine space: (z, 0, −x).
                 const right = { x: forward.z, y: 0, z: -forward.x };
+                const k = this._panPerPixel;
                 const d = {
-                    x: right.x * dx * this._panPerPixel,
-                    y: -dy * this._panPerPixel,
-                    z: right.z * dx * this._panPerPixel,
+                    x: -right.x * dx * k,
+                    y: dy * k,
+                    z: -right.z * dx * k,
                 };
                 this._s.pivot = {
                     x: this._s.pivot.x + d.x,
