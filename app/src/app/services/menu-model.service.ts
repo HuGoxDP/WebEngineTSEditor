@@ -5,6 +5,7 @@ import { ClipboardService } from './clipboard.service';
 import { ComponentRegistryService } from './component-registry.service';
 import { HistoryService } from './history.service';
 import { LayoutService } from './layout.service';
+import { PlayModeService } from './play-mode.service';
 import { ProjectService } from './project.service';
 import { SelectionService } from './selection.service';
 import { DialogService } from '../dialogs/dialog.service';
@@ -41,6 +42,7 @@ export class MenuModelService {
     private readonly _project = inject(ProjectService);
     private readonly _registry = inject(ComponentRegistryService);
     private readonly _layout = inject(LayoutService);
+    private readonly _play = inject(PlayModeService);
     private readonly _dialog = inject(DialogService);
     private readonly _i18n = inject(I18nService);
 
@@ -71,8 +73,8 @@ export class MenuModelService {
             { label: this._t('file.newScene'),                             action: () => void this._cmd.newScene() },
             { label: this._t('file.openScene'), shortcut: 'Ctrl+O',       action: () => void this._cmd.openSceneFile() },
             { separator: true, label: null },
-            { label: this._t('file.save'),      shortcut: 'Ctrl+S',       action: () => this._cmd.save() },
-            { label: this._t('file.saveAs'),    shortcut: 'Ctrl+Shift+S', action: () => void this._cmd.saveAs() },
+            { label: this._t('file.save'),      shortcut: 'Ctrl+S',       disabled: this._play.isPlaying(), action: () => this._cmd.save() },
+            { label: this._t('file.saveAs'),    shortcut: 'Ctrl+Shift+S', disabled: this._play.isPlaying(), action: () => void this._cmd.saveAs() },
         ];
     }
 
@@ -80,17 +82,17 @@ export class MenuModelService {
         const hasSel = this._selection.count() > 0;
         return [
             { label: this._t('edit.undo'), shortcut: 'Ctrl+Z',
-                disabled: !this._history.canUndo(), action: () => this._history.undo() },
+                disabled: !this._history.canUndo() || this._play.isPlaying(), action: () => this._history.undo() },
             { label: this._t('edit.redo'), shortcut: 'Ctrl+Shift+Z',
-                disabled: !this._history.canRedo(), action: () => this._history.redo() },
+                disabled: !this._history.canRedo() || this._play.isPlaying(), action: () => this._history.redo() },
             { separator: true, label: null },
-            { label: this._t('edit.cut'),   shortcut: 'Ctrl+X', disabled: !hasSel, action: () => this._cmd.cut() },
+            { label: this._t('edit.cut'),   shortcut: 'Ctrl+X', disabled: !hasSel || this._play.isPlaying(), action: () => this._cmd.cut() },
             { label: this._t('edit.copy'),  shortcut: 'Ctrl+C', disabled: !hasSel, action: () => this._cmd.copy() },
             { label: this._t('edit.paste'), shortcut: 'Ctrl+V',
-                disabled: !this._clipboard.hasContent(), action: () => this._cmd.paste() },
-            { label: this._t('edit.duplicate'), shortcut: 'Ctrl+D', disabled: !hasSel, action: () => this._cmd.duplicate() },
+                disabled: !this._clipboard.hasContent() || this._play.isPlaying(), action: () => this._cmd.paste() },
+            { label: this._t('edit.duplicate'), shortcut: 'Ctrl+D', disabled: !hasSel || this._play.isPlaying(), action: () => this._cmd.duplicate() },
             { separator: true, label: null },
-            { label: this._t('edit.delete'),    shortcut: 'Del',    disabled: !hasSel, action: () => this._cmd.deleteSelected() },
+            { label: this._t('edit.delete'),    shortcut: 'Del',    disabled: !hasSel || this._play.isPlaying(), action: () => this._cmd.deleteSelected() },
             { label: this._t('edit.selectAll'), shortcut: 'Ctrl+A', action: () => this._cmd.selectAll() },
             { separator: true, label: null },
             { label: this._t('edit.projectSettings'), disabled: true },

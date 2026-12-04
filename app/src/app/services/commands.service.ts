@@ -27,6 +27,7 @@ import { DocumentService } from './document.service';
 import { defaultMeta, type ProjectMeta } from './project-templates';
 import { FileIoService } from './file-io.service';
 import { ProjectService, type ProjectEntry, type ProjectFolderHandle, type RecentProject } from './project.service';
+import { PlayModeService } from './play-mode.service';
 import { ViewportService } from '../viewport.service';
 import { DialogService } from '../dialogs/dialog.service';
 import { SettingsDialogComponent } from '../settings/settings-dialog.component';
@@ -110,6 +111,7 @@ export class CommandsService {
     private readonly _i18n = inject(I18nService);
     private readonly _doc = inject(DocumentService);
     private readonly _library = inject(LibraryService);
+    private readonly _play = inject(PlayModeService);
 
     constructor() {
         window.addEventListener('focus', () => void this._checkDisk());
@@ -286,6 +288,7 @@ export class CommandsService {
     // ── Editing the scene ────────────────────────────────────────────
 
     public deleteObjects(targets: readonly GameObject[]): void {
+        if (this._play.isPlaying()) return;
         if (targets.length === 0) return;
         this._history.record(targets.length === 1 ? 'Delete GameObject' : `Delete ${targets.length} GameObjects`, () => {
             this._selection.clear();
@@ -302,6 +305,7 @@ export class CommandsService {
     }
 
     public cut(): void {
+        if (this._play.isPlaying()) return;
         const targets = this._selection.toArray();
         if (targets.length === 0) return;
         this._clipboard.copy(targets);
@@ -309,6 +313,7 @@ export class CommandsService {
     }
 
     public paste(): void {
+        if (this._play.isPlaying()) return;
         if (!this._clipboard.hasContent()) return;
         this._history.record('Paste', () => {
             const created = this._clipboard.paste();
@@ -321,6 +326,7 @@ export class CommandsService {
     }
 
     public duplicate(targets: readonly GameObject[] = this._selection.toArray()): void {
+        if (this._play.isPlaying()) return;
         if (targets.length === 0) return;
         this._history.record(targets.length === 1 ? 'Duplicate GameObject' : `Duplicate ${targets.length} GameObjects`, () => {
             const created: GameObject[] = [];
@@ -394,6 +400,7 @@ export class CommandsService {
      * scene from the start. Cancelling the wizard writes nothing.
      */
     public createProject(): void {
+        this._stopPlay();
         this.run(async () => {
             const result = await this._dialog.open<NewProjectResult>(
                 () => this._i18n.t('wiz.title'), NewProjectDialogComponent);
@@ -448,6 +455,7 @@ export class CommandsService {
      * something to do silently.
      */
     public openProject(): void {
+        this._stopPlay();
         this.run(async () => {
             const handle = await this._project.pickFolder();
             if (!handle) return;
@@ -482,6 +490,7 @@ export class CommandsService {
      * awaited before the project service asks for access.
      */
     public openRecent(recent: RecentProject): void {
+        this._stopPlay();
         this.run(async () => {
             const result = await this._project.openRecent(recent);
             if (result === 'ok') {
@@ -494,6 +503,7 @@ export class CommandsService {
 
     /** Closes the project and goes back to the start screen. */
     public closeProject(): void {
+        this._stopPlay();
         this.run(async () => {
             if (!await this._confirmDiscard()) return;
             this._resetScene();
@@ -601,12 +611,14 @@ export class CommandsService {
     // ── Scenes ───────────────────────────────────────────────────────
 
     public async newScene(): Promise<void> {
+        this._stopPlay();
         if (!await this._confirmDiscard()) return;
         this._resetScene();
     }
 
     /** Saves the scene. See {@link saveNow}. */
     public save(): void {
+        if (this._play.isPlaying()) return;
         this.run(() => this.saveNow());
     }
 
@@ -618,6 +630,7 @@ export class CommandsService {
      *   declined to replace another scene, or the write failed.
      */
     public async saveNow(): Promise<boolean> {
+        if (this._play.isPlaying()) return false;
         const revision = this._history.revision();
         const known = this._project.scenePath();
         if (known) return this._writeScene(known, revision);
@@ -629,6 +642,7 @@ export class CommandsService {
     }
 
     public async saveAs(): Promise<void> {
+        if (this._play.isPlaying()) return;
         const name = await this._dialog.prompt({
             title: this._i18n.t('scene.saveAsTitle'),
             label: this._i18n.t('scene.saveAsLabel'),
@@ -661,6 +675,7 @@ export class CommandsService {
 
     /** A file double-clicked in the Project panel. Only scenes open so far. */
     public async openProjectEntry(entry: ProjectEntry): Promise<void> {
+        this._stopPlay();
         if (entry.kind !== 'scene') return;
         if (!await this._confirmDiscard()) return;
         let text: string;
@@ -678,6 +693,11 @@ export class CommandsService {
     }
 
     // ── Helpers ──────────────────────────────────────────────────────
+
+    /** Ends Play before a project or scene switch would strand its snapshot. */
+    private _stopPlay(): void {
+        this._play.stop();
+    }
 
     /** Runs a disk operation and shows its failure in a dialog instead of losing it. */
     public run(action: () => Promise<unknown>): void {
