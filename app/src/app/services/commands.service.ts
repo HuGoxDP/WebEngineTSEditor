@@ -237,6 +237,10 @@ export class CommandsService {
         const target = this._selection.selected();
         if (!target) return;
         const path = this._pathOf(target);
+        // No resolvable path: the selection is stale (the object was destroyed
+        // from under it). Abort before the write, so nothing lands on disk for
+        // a target the add could not attach to anyway (BH1-DEd, DEBT -74).
+        if (!path) return;
         this.run(async () => {
             if (!this._library.isInstalled(entry)) {
                 // fileState resolves the name case-insensitively (C4r12a), so
@@ -510,6 +514,7 @@ export class CommandsService {
         this._stopPlay();
         this.run(async () => {
             if (!await this._confirmDiscard()) return;
+            this._code.reset();
             this._resetScene();
             this._doc.releaseLock();
             await this._project.close();
@@ -528,6 +533,7 @@ export class CommandsService {
         // an edit made while the new project's scripts load is wiped by the
         // scene reset that follows (C4 review R4-G3).
         this._project.status.set('closed');
+        this._code.reset();
         this._resetScene();
         await this._project.adopt(handle, layout);
         await this._settle();
