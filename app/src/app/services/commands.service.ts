@@ -328,7 +328,11 @@ export class CommandsService {
                 const json = SceneSerializer.serializeGameObject(go);
                 json.name = `${json.name} (Clone)`;
                 const copy = SceneSerializer.deserializeGameObject(json);
-                if (go.transform.parent) copy.transform.parent = go.transform.parent;
+                // `transform.parent = p` is `setParent(p, true)`, which preserves the
+                // object's *world* pose — under a moved, rotated or scaled parent the
+                // clone would not sit at the original's local position, rotation and
+                // scale (B1r; the create path aligns to local zero the same way).
+                if (go.transform.parent) copy.transform.setParent(go.transform.parent, false);
                 created.push(copy);
             }
             this._scene.notify();

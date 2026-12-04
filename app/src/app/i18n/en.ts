@@ -258,6 +258,9 @@ export const en = {
     'proj.invalidName': '"{name}" is not a valid name.',
     'proj.deleteTitle': 'Delete from disk?',
     'proj.deleteFolder': 'The folder "{path}" and everything in it will be deleted from your computer. This cannot be undone.',
+    'proj.forgetTitle': 'Remove "{name}"?',
+    'proj.forgetMessage': '"{name}" lives in this browser only — removing it deletes its files from the browser\'s own storage. This cannot be undone.',
+    'proj.forgetConfirm': 'Remove',
     'proj.deleteFile': 'The file "{path}" will be deleted from your computer. This cannot be undone.',
 
     // ── preferences ─────────────────────────────────────────────────

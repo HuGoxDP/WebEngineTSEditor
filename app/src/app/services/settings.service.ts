@@ -108,6 +108,8 @@ export class SettingsService {
         this.theme.set(s.theme);
         this.density.set(s.density);
         this.gridSnap.set(s.gridSnap);
+        this.rotateSnap.set(s.rotateSnap);
+        this.scaleSnap.set(s.scaleSnap);
         this.flySpeed.set(s.flySpeed);
         this.gridSize.set(s.gridSize);
         this.autosave.set(s.autosave);
