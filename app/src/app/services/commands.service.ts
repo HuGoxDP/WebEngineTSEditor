@@ -674,6 +674,7 @@ export class CommandsService {
      * yet, so it counts as unsaved: saving puts it into the project.
      */
     public async openSceneFile(): Promise<void> {
+        this._stopPlay();
         const file = await this._fileIo.openText('.json,.scene.json');
         if (!file) return;
         if (!await this._confirmDiscard()) return;
@@ -685,8 +686,8 @@ export class CommandsService {
 
     /** A file double-clicked in the Project panel. Only scenes open so far. */
     public async openProjectEntry(entry: ProjectEntry): Promise<void> {
-        this._stopPlay();
         if (entry.kind !== 'scene') return;
+        this._stopPlay();
         if (!await this._confirmDiscard()) return;
         let text: string;
         try {
@@ -853,6 +854,10 @@ export class CommandsService {
      * changed in both places asks, and nothing is ever replaced without a say.
      */
     private async _checkDisk(): Promise<void> {
+        // Play is an in-place world on top of this scene: reloading the file into
+        // it would put the disk scene under the play snapshot, and Stop would put
+        // the stale snapshot back marked clean. The next focus after Stop re-checks.
+        if (this._play.isPlaying()) return;
         const path = this._project.scenePath();
         if (!this._project.isOpen() || !path || this._checkingDisk || this._dialog.isOpen()) return;
 

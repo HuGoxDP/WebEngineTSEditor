@@ -72,6 +72,14 @@ export class HistoryService {
      * (B1 phase 1's 3D Object menu).
      */
     public record(label: string, action: () => void, options?: { coalesce?: boolean }): void {
+        // Play runs on a snapshot of this scene: a step recorded from the
+        // simulated world would undo a Stop by loading that world into the
+        // editor. The action still runs, it just leaves no entry and no
+        // revision bump — the document is as saved as it was before Play.
+        if (this._play.isPlaying()) {
+            action();
+            return;
+        }
         const now = performance.now();
         const last = this._undoStack[this._undoStack.length - 1];
         const coalesce = options?.coalesce === false
@@ -108,6 +116,9 @@ export class HistoryService {
      * than through {@link record}.
      */
     public pushSnapshot(label: string, snapshot: SerializedScene): void {
+        // A gizmo drag during Play mutates the play world; its pre-drag snapshot
+        // must not become an undo step (see {@link record}).
+        if (this._play.isPlaying()) return;
         this._push(label, snapshot, performance.now());
         this.revision.update(n => n + 1);
     }
