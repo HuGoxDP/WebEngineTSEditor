@@ -6,7 +6,7 @@
 # what gives the editor the platform's origin — and with it /api/.
 
 # ── Stage 1: build ────────────────────────────────────
-FROM node:20-alpine AS build
+FROM node:20.20.2-alpine3.23 AS build
 WORKDIR /app
 
 COPY app/package.json app/package-lock.json ./
@@ -21,7 +21,7 @@ COPY app/ .
 RUN npx ng build --base-href /editor/
 
 # ── Stage 2: nginx ────────────────────────────────────
-FROM nginx:alpine
+FROM nginx:1.31.8-alpine
 COPY --from=build /app/dist/browser /usr/share/nginx/html/editor
 COPY docker/nginx.conf /etc/nginx/conf.d/default.conf
 EXPOSE 80

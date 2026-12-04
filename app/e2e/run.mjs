@@ -1647,7 +1647,7 @@ scenario("a script read failure other than a vanished file reaches the Console",
 // the dist at engine build time, so equality with node_modules' copy proves
 // the identity of what actually executes.
 scenario("the running engine is the installed tarball (BuildInfo)", async () => {
-  const dist = readFileSync(resolve(HERE, "../node_modules/webenginets/dist/WebEngineTS.esm.js"), "utf8");
+  const dist = readFileSync(resolve(HERE, "../node_modules/WebEngineTS/dist/WebEngineTS.esm.js"), "utf8");
   const builtAt = dist.match(/_BUILT_AT = "([^"]+)"/)?.[1];
   const version = dist.match(/const _VERSION = "([^"]+)"/)?.[1];
   check("the installed engine is a stamped build", !!builtAt && !!version, `builtAt=${builtAt} version=${version}`);
