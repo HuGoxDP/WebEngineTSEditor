@@ -2,6 +2,7 @@ import { Injectable, inject, signal } from '@angular/core';
 import { SceneSerializer, type SerializedScene } from 'WebEngineTS';
 import { SceneService } from './scene.service';
 import { SelectionService } from './selection.service';
+import { PlayModeService } from './play-mode.service';
 
 interface HistoryEntry {
     label: string;
@@ -40,6 +41,7 @@ export class HistoryService {
 
     private readonly _scene = inject(SceneService);
     private readonly _selection = inject(SelectionService);
+    private readonly _play = inject(PlayModeService);
 
     private _undoStack: HistoryEntry[] = [];
     private _redoStack: HistoryEntry[] = [];
@@ -124,6 +126,7 @@ export class HistoryService {
 
     /** Rewinds one step. No-op if the stack is empty. */
     public undo(): void {
+        if (this._play.isPlaying()) return;
         const entry = this._undoStack.pop();
         if (!entry) return;
         const current = this._scene.serialize();
@@ -134,6 +137,7 @@ export class HistoryService {
 
     /** Re-applies the last undone action. No-op if nothing to redo. */
     public redo(): void {
+        if (this._play.isPlaying()) return;
         const entry = this._redoStack.pop();
         if (!entry) return;
         const current = this._scene.serialize();

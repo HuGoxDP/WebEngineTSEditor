@@ -16,12 +16,12 @@ import { TPipe } from '../i18n/t.pipe';
         <header class="toolbar">
             <div class="tb-group">
                 <button class="tb-btn"
-                    [disabled]="!history.canUndo()"
+                    [disabled]="!history.canUndo() || play.isPlaying()"
                     (click)="history.undo()" [title]="'toolbar.undo' | t">
                     <wets-icon name="undo"></wets-icon>
                 </button>
                 <button class="tb-btn"
-                    [disabled]="!history.canRedo()"
+                    [disabled]="!history.canRedo() || play.isPlaying()"
                     (click)="history.redo()" [title]="'toolbar.redo' | t">
                     <wets-icon name="redo"></wets-icon>
                 </button>
