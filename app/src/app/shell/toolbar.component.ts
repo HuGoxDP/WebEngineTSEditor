@@ -48,7 +48,7 @@ import { TPipe } from '../i18n/t.pipe';
                 <button class="tb-btn" (click)="cmd.openSceneFile()" [title]="'toolbar.open' | t">
                     <wets-icon name="folder"></wets-icon>
                 </button>
-                <button class="tb-btn" (click)="cmd.save()" [title]="'toolbar.save' | t">
+                <button class="tb-btn" [disabled]="play.isPlaying()" (click)="cmd.save()" [title]="'toolbar.save' | t">
                     <wets-icon name="save"></wets-icon>
                 </button>
             </div>
