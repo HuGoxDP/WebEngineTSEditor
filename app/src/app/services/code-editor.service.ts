@@ -113,6 +113,19 @@ export class CodeEditorService {
      * open would be shown in its place, and Save would write the old buffer
      * into it (D-20261130T1030Z-75).
      */
+    /** Asks before a project switch drops an unsaved script buffer. */
+    public async confirmDiscard(): Promise<boolean> {
+        const open = this.file();
+        if (!open || !this._dirty()) return true;
+        return this._dialog.confirm({
+            title: this._i18n.t('code.discardTitle'),
+            message: this._i18n.t('code.discardMessage', { name: open.name, path: open.path }),
+            confirmLabel: this._i18n.t('scene.replace'),
+            cancelLabel: this._i18n.t('dialog.cancel'),
+            danger: true,
+        });
+    }
+
     public reset(): void {
         this.file.set(null);
         this._dirty.set(false);
