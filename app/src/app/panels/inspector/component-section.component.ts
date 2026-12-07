@@ -44,7 +44,7 @@ import { TPipe } from '../../i18n/t.pipe';
                 <span class="caret" [class.open]="open()">
                     <wets-icon name="caret-r"></wets-icon>
                 </span>
-                <span class="enable-cb on"></span>
+                <span class="enable-cb" [class.on]="isEnabled()" (click)="onToggleEnabled($event)"></span>
                 <span class="ico">
                     <wets-icon [name]="iconName"></wets-icon>
                 </span>
@@ -366,6 +366,21 @@ export class ComponentSectionComponent {
             { label: this._i18n.t('comp.remove'), action: () => this.onRemove() },
         ]);
         queueMicrotask(() => this.menuOpen.set(true));
+    }
+
+    /** Components without an `enabled` flag (the placeholder) read as on. */
+    public isEnabled(): boolean {
+        return (this.component as { enabled?: boolean }).enabled !== false;
+    }
+
+    public onToggleEnabled(e: Event): void {
+        e.stopPropagation();
+        const c = this.component as { enabled?: boolean };
+        if (typeof c.enabled !== 'boolean') return;
+        this._history.record('Toggle Enabled', () => {
+            c.enabled = !c.enabled;
+            this._selection.notifyChanged();
+        });
     }
 
     public onReset(): void {

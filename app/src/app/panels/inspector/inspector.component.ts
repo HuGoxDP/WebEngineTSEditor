@@ -43,7 +43,8 @@ interface EulerDeg { x: number; y: number; z: number; }
         } @else {
             <!-- Head: enable · icon · name · static -->
             <div class="insp-head">
-                <div class="enable on" [title]="'insp.active' | t"></div>
+                <div class="enable" [class.on]="go()!.activeSelf" [title]="'insp.active' | t"
+                    (click)="onToggleActive()"></div>
                 <div class="ico">
                     <wets-icon name="gameobject"></wets-icon>
                 </div>
@@ -269,6 +270,15 @@ export class InspectorComponent {
         // why it carries its original type name — it is shown, not filtered.
         return raw.filter(c => c instanceof MissingComponent || TypeRegistry.getTypeName(c) !== null);
     });
+
+    public onToggleActive(): void {
+        const g = this.go();
+        if (!g) return;
+        this._history.record('Toggle Active', () => {
+            g.setActive(!g.activeSelf);
+            this._scene.notify();
+        });
+    }
 
     public onRename(name: string): void {
         const g = this.go();
