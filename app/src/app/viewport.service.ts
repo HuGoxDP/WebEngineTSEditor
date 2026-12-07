@@ -8,7 +8,7 @@ import { GizmoIcons, type IconKind } from './scene-view/gizmo-icons';
 import { ScenePicker } from './scene-view/scene-picker';
 import { SelectionOutline } from './scene-view/selection-outline';
 import { TransformHandles, type HandleSpace, type PivotMode, type ToolMode } from './scene-view/transform-handles';
-import { Behaviour, GameObject, SceneManager, Transform, TypeRegistry, type Component, type SerializedScene } from 'WebEngineTS';
+import { Behaviour, GameObject, Renderer, SceneManager, Transform, TypeRegistry, type Component, type SerializedScene } from 'WebEngineTS';
 import { HistoryService } from './services/history.service';
 import { I18nService, type MessageKey } from './i18n/i18n.service';
 import { SceneService } from './services/scene.service';
@@ -772,7 +772,10 @@ export class ViewportService {
             let obj: THREE.Object3D | null = hit.object;
             while (obj) {
                 const go = o2g.get(obj);
-                if (go) return go;
+                if (go) {
+                    if (ViewportService._goRenderable(go)) return go;
+                    break;                                  // owner not drawn: next hit
+                }
                 obj = obj.parent;
             }
         }
@@ -1075,21 +1078,13 @@ export class ViewportService {
     }
 
     /**
-     * Whether a GameObject draws (AC-32, rectangle): its whole transform chain
-     * is visible and, when it has meshes, at least one of them is — a disabled
-     * MeshRenderer leaves the object's own node alone and hides only its mesh.
-     * An object without meshes (an empty, a light) counts as renderable.
+     * Whether a GameObject draws (AC-32): active in the hierarchy and, when it
+     * has renderers, at least one enabled. Read from engine state, because an
+     * invisible collider mesh under the object is still a visible raycast hit.
      */
     private static _goRenderable(go: GameObject): boolean {
-        const root = go.transform._internalObject3D;
-        if (!ViewportService._renderable(root)) return false;
-        let hasMesh = false;
-        let renderableMesh = false;
-        root.traverse(o => {
-            if (!(o as THREE.Mesh).isMesh) return;
-            hasMesh = true;
-            if (ViewportService._renderable(o)) renderableMesh = true;
-        });
-        return !hasMesh || renderableMesh;
+        if (!go.activeInHierarchy) return false;
+        const renderers = go.getComponents(Renderer as unknown as new (...a: never[]) => Renderer);
+        return renderers.length === 0 || renderers.some(r => r.enabled);
     }
 }
