@@ -40,16 +40,18 @@ export function threeDirToEngine(v: THREE.Vector3): { x: number; y: number; z: n
 /**
  * Engine-space quaternion (x, y, z, w) → three quaternion.
  *
- * A −1 scale on z is a reflection, and a reflection conjugates rotations:
- * `q_three = (qx, −qy, −qz, qw)` maps the same physical orientation.
+ * A −1 scale on z is a reflection, and reflecting a rotation through z = 0
+ * negates the x and y of its vector part: `q_three = (−qx, −qy, qz, qw)` maps
+ * the same physical orientation (an axis `n` becomes `(−nx, −ny, nz)` with the
+ * angle reversed, which together read as the mirror of the turn).
  */
 export function engineQuatToThree(q: { x: number; y: number; z: number; w: number }): THREE.Quaternion {
-    return new THREE.Quaternion(q.x, -q.y, -q.z, q.w);
+    return new THREE.Quaternion(-q.x, -q.y, q.z, q.w);
 }
 
 /** Three quaternion → engine-space quaternion (the same conjugation, it is its own inverse). */
 export function threeQuatToEngine(q: THREE.Quaternion): { x: number; y: number; z: number; w: number } {
-    return { x: q.x, y: -q.y, z: -q.z, w: q.w };
+    return { x: -q.x, y: -q.y, z: q.z, w: q.w };
 }
 
 /**

@@ -18,6 +18,7 @@ import { IconComponent } from '../../icon.component';
 import { ContextMenuComponent, type CtxItem } from '../../context-menu/context-menu.component';
 import { I18nService } from '../../i18n/i18n.service';
 import { TPipe } from '../../i18n/t.pipe';
+import { PlayModeService } from '../../services/play-mode.service';
 
 interface HierarchyNode {
     go: GameObject;
@@ -132,6 +133,7 @@ export class HierarchyComponent {
     private readonly _clipboard = inject(ClipboardService);
     private readonly _cmd = inject(CommandsService);
     private readonly _i18n = inject(I18nService);
+    private readonly _play = inject(PlayModeService);
 
     public readonly filter = signal('');
 
@@ -185,7 +187,9 @@ export class HierarchyComponent {
     public openMenuAt(e: MouseEvent, target: GameObject | null): void {
         e.preventDefault();
         e.stopPropagation();
-        if (target) this.selection.select(target);
+        // Right-click must keep a multi-selection (AC-32): if the row is part of
+        // it, the menu's Delete/Copy act on the whole set, as in Unity.
+        if (target && !this.selection.selectedSet().has(target)) this.selection.select(target);
         this.menuItems.set(this._buildItems(target));
         this.menuX.set(e.clientX);
         this.menuY.set(e.clientY);
@@ -209,14 +213,17 @@ export class HierarchyComponent {
     private _buildItems(target: GameObject | null): CtxItem[] {
         const t = this._i18n.t.bind(this._i18n);
         const onTarget = !!target;
+        // Play keeps the scene on a snapshot: these commands already no-op there
+        // (see CommandsService), so the rows show it too.
+        const locked = this._play.isPlaying();
         return [
-            { label: t('edit.cut'),   shortcut: 'Ctrl+X', disabled: !onTarget, action: () => this._cmd.cut() },
+            { label: t('edit.cut'),   shortcut: 'Ctrl+X', disabled: locked || !onTarget, action: () => this._cmd.cut() },
             { label: t('edit.copy'),  shortcut: 'Ctrl+C', disabled: !onTarget, action: () => this._cmd.copy() },
-            { label: t('edit.paste'), shortcut: 'Ctrl+V', disabled: !this._clipboard.hasContent(), action: () => this._cmd.paste() },
+            { label: t('edit.paste'), shortcut: 'Ctrl+V', disabled: locked || !this._clipboard.hasContent(), action: () => this._cmd.paste() },
             { separator: true, label: null },
             { label: t('edit.rename'), disabled: !onTarget, action: () => void this._cmd.rename(target!) },
-            { label: t('edit.duplicate'), shortcut: 'Ctrl+D', disabled: !onTarget, action: () => this._cmd.duplicate([target!]) },
-            { label: t('edit.delete'), shortcut: 'Del', disabled: !onTarget, action: () => this._cmd.deleteObjects([target!]) },
+            { label: t('edit.duplicate'), shortcut: 'Ctrl+D', disabled: locked || !onTarget, action: () => this._cmd.duplicate(this.selection.toArray()) },
+            { label: t('edit.delete'), shortcut: 'Del', disabled: locked || !onTarget, action: () => this._cmd.deleteObjects(this.selection.toArray()) },
             { separator: true, label: null },
             ...this._cmd.createMenu(target),
         ];

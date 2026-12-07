@@ -1,6 +1,8 @@
-import { Injectable, computed, signal } from '@angular/core';
+import { Injectable, computed, inject, signal } from '@angular/core';
 import { defaultMeta, metaJson, SCENARIO_TEMPLATE, type ProjectMeta } from './project-templates';
 import { FileSystemAccessStore, OpfsStore, type ProjectStore, type StoreEntry } from './project-store';
+import { DialogService } from '../dialogs/dialog.service';
+import { I18nService, type MessageKey } from '../i18n/i18n.service';
 
 /** What a file is, as far as the Project panel cares — drives icon and double-click. */
 export type ProjectEntryKind =
@@ -81,6 +83,9 @@ const RECENTS = 'recents';
 /** How many recent projects are kept. */
 const MAX_RECENTS = 10;
 
+/** Under the OPFS root: one folder per browser project, the namespace `forgetRecent` clears. */
+const PROJECTS_DIR = 'projects';
+
 /**
  * The scenario project open in the editor — a folder on the user's own disk.
  *
@@ -124,6 +129,8 @@ export class ProjectService {
 
     private _store: ProjectStore | null = null;
     private _children = new Map<string, ProjectEntry[]>();
+    private readonly _dialog = inject(DialogService);
+    private readonly _i18n = inject(I18nService);
 
     constructor() {
         // Unsupported means *no store at all*: no folder picker (not Chromium)
@@ -249,10 +256,49 @@ export class ProjectService {
         return 'ok';
     }
 
-    /** Removes one project from the recent list. The folder itself is untouched. */
+    /**
+     * Removes one project from the recent list. Disk projects keep their folder
+     * (the author's own files, untouched); a browser-store project is *its*
+     * folder — its only copy, living in the origin-private store — so dropping
+     * it from the list would orphan a live folder and, once evicted by count,
+     * lose it entirely. The removal therefore asks first (a destructive
+     * question, AC-34): a decline keeps the row, an accept removes the OPFS
+     * folder and the IDB row and the signal entry.
+     */
     public async forgetRecent(id: string): Promise<void> {
+        const row = this.recents().find(r => r.id === id);
+        if (!row) return;
+
+        if (row.kind === 'browser') {
+            const t = (k: MessageKey, p?: Record<string, string | number>) => this._i18n.t(k, p);
+            const ok = await this._dialog.confirm({
+                title: t('proj.forgetTitle', { name: row.name }),
+                message: t('proj.forgetMessage', { name: row.name }),
+                confirmLabel: t('proj.forgetConfirm'),
+                cancelLabel: t('dialog.cancel'),
+                danger: true,
+            });
+            if (!ok) return;
+            // A failed delete keeps the row: it is the only handle to the files.
+            try { await this._removeOpfsFolder(row.id); } catch (err) {
+                console.error(`[Project] Could not delete ${row.name}: ${String(err)}`);
+                return;
+            }
+        }
+
         try { await idb('readwrite', s => s.delete(id)); } catch { /* nothing to forget */ }
         this.recents.update(list => list.filter(r => r.id !== id));
+    }
+
+    /**
+     * Deletes the `projects/<id>` folder under the origin-private store. The
+     * folder must exist — it is the author's only copy — so a missing folder
+     * throws and the caller leaves the remembered row in place.
+     */
+    private async _removeOpfsFolder(id: string): Promise<void> {
+        const opfs = await navigator.storage.getDirectory();
+        const projects = await opfs.getDirectoryHandle(PROJECTS_DIR);
+        await projects.removeEntry(id, { recursive: true });
     }
 
     /** Closes the project. It stays in the recent list; files on disk are untouched. */
@@ -416,7 +462,10 @@ export class ProjectService {
         if (!store) return;
 
         const children = new Map<string, ProjectEntry[]>();
-        const folders: ProjectFolder[] = [{ name: store.name, path: '', depth: 0 }];
+        // The tree's root row is the project's *display* name, not the store's —
+        // for a browser-store project the store name is its folder id (a UUID),
+        // which would otherwise be what the panel shows for the root (AC-34).
+        const folders: ProjectFolder[] = [{ name: this.name() || store.name, path: '', depth: 0 }];
         let count = 0;
 
         const walk = async (path: string, depth: number): Promise<void> => {
@@ -492,10 +541,8 @@ export class ProjectService {
             const entry: RecentProject = { id, name: handle.name, openedAt: Date.now(), handle, kind };
             await idb('readwrite', s => s.put(entry));
 
-            // Past the limit, the oldest go.
             const sorted = [...known.filter(r => r.id !== id), entry].sort((a, b) => b.openedAt - a.openedAt);
-            for (const old of sorted.slice(MAX_RECENTS)) await idb('readwrite', s => s.delete(old.id));
-            this.recents.set(sorted.slice(0, MAX_RECENTS));
+            await this._keep(sorted);
             return id;
         } catch {
             // Not remembered; the project still opens. The folder name is the best identity left.
@@ -518,13 +565,32 @@ export class ProjectService {
             await idb('readwrite', s => s.put(entry));
             const sorted = [entry, ...known.filter(r => r.id !== entry.id)]
                 .sort((a, b) => b.openedAt - a.openedAt);
-            for (const old of sorted.slice(MAX_RECENTS)) await idb('readwrite', s => s.delete(old.id));
-            this.recents.set(sorted.slice(0, MAX_RECENTS));
+            await this._keep(sorted);
             return entry.id;
         } catch {
             // Not remembered; the project still opens.
             return store.id;
         }
+    }
+
+    /**
+     * Trims the recent list to its limit. Browser-store projects are never
+     * evicted by count — they are the author's only copy, and dropping them
+     * would orphan a live folder in the origin-private store (AC-34). Only
+     * *disk* rows are bounded: beyond MAX_RECENTS the oldest disk rows are
+     * removed from IndexedDB, and they drop out of the signal with them.
+     *
+     * The display signal therefore holds every browser row plus up to
+     * MAX_RECENTS disk rows, newest first.
+     */
+    private async _keep(sorted: RecentProject[]): Promise<void> {
+        const beyond = sorted.slice(MAX_RECENTS);
+        const keptDisk = sorted.slice(0, MAX_RECENTS).filter(r => r.kind !== 'browser');
+        for (const old of beyond) {
+            if (old.kind === 'browser') continue;
+            try { await idb('readwrite', s => s.delete(old.id)); } catch { /* already gone */ }
+        }
+        this.recents.set([...sorted.filter(r => r.kind === 'browser'), ...keptDisk]);
     }
 }
 

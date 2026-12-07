@@ -8,7 +8,7 @@ import { GizmoIcons, type IconKind } from './scene-view/gizmo-icons';
 import { ScenePicker } from './scene-view/scene-picker';
 import { SelectionOutline } from './scene-view/selection-outline';
 import { TransformHandles, type HandleSpace, type PivotMode, type ToolMode } from './scene-view/transform-handles';
-import { Behaviour, GameObject, SceneManager, Transform, TypeRegistry, type Component, type SerializedScene } from 'WebEngineTS';
+import { Behaviour, GameObject, Renderer, SceneManager, Transform, TypeRegistry, type Component, type SerializedScene } from 'WebEngineTS';
 import { HistoryService } from './services/history.service';
 import { I18nService, type MessageKey } from './i18n/i18n.service';
 import { SceneService } from './services/scene.service';
@@ -768,10 +768,14 @@ export class ViewportService {
     /** The GameObject that owns the nearest hit's object, if any. */
     private _firstOwner(hits: THREE.Intersection[], o2g: Map<THREE.Object3D, GameObject>): GameObject | null {
         for (const hit of hits) {
+            if (!ViewportService._renderable(hit.object)) continue;
             let obj: THREE.Object3D | null = hit.object;
             while (obj) {
                 const go = o2g.get(obj);
-                if (go) return go;
+                if (go) {
+                    if (ViewportService._goRenderable(go)) return go;
+                    break;                                  // owner not drawn: next hit
+                }
                 obj = obj.parent;
             }
         }
@@ -1011,6 +1015,7 @@ export class ViewportService {
         this._zone.run(() => {
             if (!shift && !ctrl) this._selection.clear();
             for (const go of found) {
+                if (!ViewportService._goRenderable(go)) continue;         // hidden or disabled renderer
                 if (ctrl && this._selection.isSelected(go)) continue;   // remove
                 if (shift && this._selection.isSelected(go)) continue;  // already in
                 this._selection.toggle(go);
@@ -1054,5 +1059,32 @@ export class ViewportService {
         };
         for (const r of roots) walk(r);
         return map;
+    }
+
+    /**
+     * Whether an object actually draws right now (AC-32, picking). A hidden
+     * ancestor hides its whole three subtree (deactivated GameObject), and a
+     * disabled MeshRenderer writes `visible = false` on its own mesh, so a walk
+     * of `parent` from the hit object covers both cases. Picking skips what is
+     * not renderable, so a click or a rectangle lands on what is really behind.
+     */
+    private static _renderable(o: THREE.Object3D): boolean {
+        let node: THREE.Object3D | null = o;
+        while (node) {
+            if (node.visible === false) return false;
+            node = node.parent;
+        }
+        return true;
+    }
+
+    /**
+     * Whether a GameObject draws (AC-32): active in the hierarchy and, when it
+     * has renderers, at least one enabled. Read from engine state, because an
+     * invisible collider mesh under the object is still a visible raycast hit.
+     */
+    private static _goRenderable(go: GameObject): boolean {
+        if (!go.activeInHierarchy) return false;
+        const renderers = go.getComponents(Renderer as unknown as new (...a: never[]) => Renderer);
+        return renderers.length === 0 || renderers.some(r => r.enabled);
     }
 }

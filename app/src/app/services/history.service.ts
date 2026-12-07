@@ -2,6 +2,7 @@ import { Injectable, inject, signal } from '@angular/core';
 import { SceneSerializer, type SerializedScene } from 'WebEngineTS';
 import { SceneService } from './scene.service';
 import { SelectionService } from './selection.service';
+import { PlayModeService } from './play-mode.service';
 
 interface HistoryEntry {
     label: string;
@@ -40,6 +41,7 @@ export class HistoryService {
 
     private readonly _scene = inject(SceneService);
     private readonly _selection = inject(SelectionService);
+    private readonly _play = inject(PlayModeService);
 
     private _undoStack: HistoryEntry[] = [];
     private _redoStack: HistoryEntry[] = [];
@@ -70,6 +72,14 @@ export class HistoryService {
      * (B1 phase 1's 3D Object menu).
      */
     public record(label: string, action: () => void, options?: { coalesce?: boolean }): void {
+        // Play runs on a snapshot of this scene: a step recorded from the
+        // simulated world would undo a Stop by loading that world into the
+        // editor. The action still runs, it just leaves no entry and no
+        // revision bump — the document is as saved as it was before Play.
+        if (this._play.isPlaying()) {
+            action();
+            return;
+        }
         const now = performance.now();
         const last = this._undoStack[this._undoStack.length - 1];
         const coalesce = options?.coalesce === false
@@ -106,6 +116,9 @@ export class HistoryService {
      * than through {@link record}.
      */
     public pushSnapshot(label: string, snapshot: SerializedScene): void {
+        // A gizmo drag during Play mutates the play world; its pre-drag snapshot
+        // must not become an undo step (see {@link record}).
+        if (this._play.isPlaying()) return;
         this._push(label, snapshot, performance.now());
         this.revision.update(n => n + 1);
     }
@@ -124,6 +137,7 @@ export class HistoryService {
 
     /** Rewinds one step. No-op if the stack is empty. */
     public undo(): void {
+        if (this._play.isPlaying()) return;
         const entry = this._undoStack.pop();
         if (!entry) return;
         const current = this._scene.serialize();
@@ -134,6 +148,7 @@ export class HistoryService {
 
     /** Re-applies the last undone action. No-op if nothing to redo. */
     public redo(): void {
+        if (this._play.isPlaying()) return;
         const entry = this._redoStack.pop();
         if (!entry) return;
         const current = this._scene.serialize();

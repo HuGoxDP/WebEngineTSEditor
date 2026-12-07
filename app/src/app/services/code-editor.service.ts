@@ -108,6 +108,34 @@ export class CodeEditorService {
     }
 
     /**
+     * Drops the open file and its buffer. A project switch must not carry the
+     * previous project's file over: the same-named script of the project now
+     * open would be shown in its place, and Save would write the old buffer
+     * into it (D-20261130T1030Z-75).
+     */
+    /** Asks before a project switch drops an unsaved script buffer. */
+    public async confirmDiscard(): Promise<boolean> {
+        const open = this.file();
+        if (!open || !this._dirty()) return true;
+        return this._dialog.confirm({
+            title: this._i18n.t('code.discardTitle'),
+            message: this._i18n.t('code.discardMessage', { name: open.name, path: open.path }),
+            confirmLabel: this._i18n.t('scene.replace'),
+            cancelLabel: this._i18n.t('dialog.cancel'),
+            danger: true,
+        });
+    }
+
+    public reset(): void {
+        this.file.set(null);
+        this._dirty.set(false);
+        this.jumpTo.set(null);
+        this._stamps.clear();
+        this.diskReload.update(n => n + 1);
+        this._revision.update(n => n + 1);
+    }
+
+    /**
      * Writes the buffer back through the project store, clears the mark, and
      * hands the saved file to the script runtime — a save is the moment the
      * project's classes change, which is what Unity's "reload on save" means.
@@ -286,9 +314,12 @@ export class CodeEditorService {
         // A listed script with no stamp is new to this editor — written into
         // the project folder from outside. It has never been read or compiled
         // here, so its class is not registered yet: treat it as changed so the
-        // focus check reloads the project and offers the class (C4r18). Stamped
-        // files keep the old "differs from the baseline" answer.
-        return stamp === undefined || now !== stamp;
+        // focus check reloads the project and offers the class (C4r18). A file
+        // outside scripts/** is never in that baseline, so a missing stamp there
+        // says nothing about it (D-20261130T1030Z-77). Stamped files keep the
+        // old "differs from the baseline" answer.
+        if (stamp === undefined) return path.startsWith('scripts/');
+        return now !== stamp;
     }
 
     /**
