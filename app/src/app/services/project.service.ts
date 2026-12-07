@@ -279,9 +279,11 @@ export class ProjectService {
                 danger: true,
             });
             if (!ok) return;
-            // The OPFS folder first — a failed delete must not drop the remembered
-            // row that is the author's only handle to their files.
-            try { await this._removeOpfsFolder(row.id); } catch { /* best effort */ }
+            // A failed delete keeps the row: it is the only handle to the files.
+            try { await this._removeOpfsFolder(row.id); } catch (err) {
+                console.error(`[Project] Could not delete ${row.name}: ${String(err)}`);
+                return;
+            }
         }
 
         try { await idb('readwrite', s => s.delete(id)); } catch { /* nothing to forget */ }

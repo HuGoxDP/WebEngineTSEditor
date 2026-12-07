@@ -415,7 +415,7 @@ export class CommandsService {
             if (!result) return;
             // Asked after the wizard, not before: cancelling it must leave the open
             // scene and its unsaved changes exactly as they were.
-            if (!await this._confirmDiscard()) return;
+            if (!await this._confirmDiscard() || !await this._code.confirmDiscard()) return;
 
             if (result.parent) {
                 const folder = await this._project.createFolderIn(result.parent, result.folderName);
@@ -487,7 +487,7 @@ export class CommandsService {
             }
 
             // Asked once the choice is made, for the same reason as in createProject.
-            if (!await this._confirmDiscard()) return;
+            if (!await this._confirmDiscard() || !await this._code.confirmDiscard()) return;
             await this._enter(handle, kind === 'project' ? undefined : defaultMeta(handle.name));
         });
     }
@@ -513,7 +513,7 @@ export class CommandsService {
     public closeProject(): void {
         this._stopPlay();
         this.run(async () => {
-            if (!await this._confirmDiscard()) return;
+            if (!await this._confirmDiscard() || !await this._code.confirmDiscard()) return;
             this._code.reset();
             this._resetScene();
             this._doc.releaseLock();
