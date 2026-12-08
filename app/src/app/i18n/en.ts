@@ -37,6 +37,8 @@ export const en = {
     'edit.cut': 'Cut',
     'edit.copy': 'Copy',
     'edit.paste': 'Paste',
+    'edit.pasteAsChild': 'Paste As Child',
+    'edit.selectChildren': 'Select Children',
     'edit.duplicate': 'Duplicate',
     'edit.delete': 'Delete',
     'edit.selectAll': 'Select All',
@@ -45,6 +47,8 @@ export const en = {
     'edit.preferences': 'Preferences…',
 
     'go.createEmpty': 'Create Empty',
+    'go.createEmptyChild': 'Create Empty Child',
+    'go.createEmptyParent': 'Create Empty Parent',
     'go.3dObject': '3D Object',
     'go.cube': 'Cube',
     'go.sphere': 'Sphere',
@@ -182,6 +186,11 @@ export const en = {
     'hier.unsaved': 'Unsaved changes',
     'hier.renameTitle': 'Rename',
     'hier.renameLabel': 'New name',
+    'hier.searchHint': 'Name or t:Type',
+    'hier.hide': 'Hide in Scene view',
+    'hier.show': 'Show in Scene view',
+    'hier.lockPick': 'Disable picking',
+    'hier.unlockPick': 'Enable picking',
 
     // ── inspector ───────────────────────────────────────────────────
     'insp.empty': 'Select a GameObject to inspect.',
@@ -301,6 +310,7 @@ export const en = {
     'prefs.fromSource': 'running from source',
     'prefs.storedLocally': 'Preferences are stored in this browser, not in the project.',
     'sc.preferences': 'Preferences',
+    'sc.hierarchyNavigate': 'Move in the Hierarchy',
 
     // ── new project wizard ──────────────────────────────────────────
     'file.newProject': 'New Project…',
