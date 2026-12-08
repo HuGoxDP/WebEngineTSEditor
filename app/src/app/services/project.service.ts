@@ -574,23 +574,20 @@ export class ProjectService {
     }
 
     /**
-     * Trims the recent list to its limit. Browser-store projects are never
-     * evicted by count — they are the author's only copy, and dropping them
-     * would orphan a live folder in the origin-private store (AC-34). Only
-     * *disk* rows are bounded: beyond MAX_RECENTS the oldest disk rows are
-     * removed from IndexedDB, and they drop out of the signal with them.
+     * Trims the recent list to its limit. Browser and disk rows share the one
+     * list and the one budget: past MAX_RECENTS the oldest rows of either kind
+     * are removed from IndexedDB, so the start screen never grows without bound
+     * (MS-4 AC-17). Evicting a browser row only forgets the shortcut — the
+     * folder stays in the origin-private store, unlike `forgetRecent`, which
+     * clears it.
      *
-     * The display signal therefore holds every browser row plus up to
-     * MAX_RECENTS disk rows, newest first.
+     * The signal therefore holds the newest MAX_RECENTS rows, of either kind.
      */
     private async _keep(sorted: RecentProject[]): Promise<void> {
-        const beyond = sorted.slice(MAX_RECENTS);
-        const keptDisk = sorted.slice(0, MAX_RECENTS).filter(r => r.kind !== 'browser');
-        for (const old of beyond) {
-            if (old.kind === 'browser') continue;
+        for (const old of sorted.slice(MAX_RECENTS)) {
             try { await idb('readwrite', s => s.delete(old.id)); } catch { /* already gone */ }
         }
-        this.recents.set([...sorted.filter(r => r.kind === 'browser'), ...keptDisk]);
+        this.recents.set(sorted.slice(0, MAX_RECENTS));
     }
 }
 
