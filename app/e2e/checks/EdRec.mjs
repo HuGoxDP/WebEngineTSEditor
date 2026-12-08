@@ -1,14 +1,13 @@
 // EdRec.mjs — MS-4 AC-17: the start screen's recent list.
 //
 //   AC-17 — browser and disk projects are listed together, newest `openedAt`
-//           first; opening an 11th browser project leaves at most 10 browser
-//           entries (browser recents are evicted beyond MAX_RECENTS = 10, like
-//           disk ones); forgetting one removes only it.
+//           first; past MAX_RECENTS = 10 the oldest disk rows leave the list,
+//           browser rows never do (MS-3 AC-34, spec-change SC-1); forgetting
+//           one removes only it.
 //
 // The check mixes kinds: one disk project (the instrumented folder picker) is
 // opened first, then browser projects are created through the wizard. The disk
-// rows are the oldest as the run goes on, so a list that keeps every browser
-// row would grow past 10 and fail the second item.
+// row is the oldest as the run goes on, so it is the one evicted.
 //
 // Self-contained: imports only from ../lib/harness.mjs.
 // Contract: node e2e/checks/EdRec.mjs <editor-url> — exit 0 iff every check passed.
@@ -74,14 +73,14 @@ await runCheck(async () => {
     for (const name of BROWSER.slice(3)) await createBrowserProject(page, name);
     const capped = await recentNames(page);
     const browserRows = capped.filter(n => n !== DISK);
-    check("AC-17 an 11th browser project leaves at most 10 browser entries",
-        browserRows.length <= MAX_RECENTS,
+    check("AC-17 all 11 browser projects stay listed (never orphaned)",
+        browserRows.length === N,
         `browser rows ${browserRows.length}: ${JSON.stringify(capped)}`);
-    check("AC-17 the list itself is capped at MAX_RECENTS",
-        capped.length === MAX_RECENTS,
-        `listed ${capped.length}: ${JSON.stringify(capped)}`);
-    check("AC-17 eviction drops the oldest rows, of either kind",
-        capped.join(",") === BROWSER.slice(1).reverse().join(","),
+    check("AC-17 the disk row past MAX_RECENTS is evicted",
+        !capped.includes(DISK) && N > MAX_RECENTS,
+        `listed ${JSON.stringify(capped)}`);
+    check("AC-17 the list is newest first",
+        capped.join(",") === [...BROWSER].reverse().join(","),
         `listed ${JSON.stringify(capped)}`);
 
     // Forgetting one removes only it. Browser recents still ask a danger confirm.
@@ -96,7 +95,7 @@ await runCheck(async () => {
     await page.waitForTimeout(400);
 
     const after = await recentNames(page);
-    const expected = BROWSER.slice(1).reverse().filter(n => n !== removed);
+    const expected = [...BROWSER].reverse().filter(n => n !== removed);
     check("AC-17 forgetting one removes only it",
         after.join(",") === expected.join(","),
         `before ${JSON.stringify(capped)} after ${JSON.stringify(after)}`);
