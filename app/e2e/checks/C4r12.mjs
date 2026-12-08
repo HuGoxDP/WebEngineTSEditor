@@ -26,7 +26,14 @@ const openFirst = async (p, f, r) => {
     await p.waitForFunction(x => document.querySelector("app-hierarchy")?.innerText?.includes(x) ?? false, r, { timeout: 30000 });
     await p.waitForTimeout(400);
 };
-const openNext = async (p, f, r) => { await menu(p, "File", "Close Project"); await openFirst(p, f, r); };
+const close = async p => {
+    await menu(p, "File", "Close Project");
+    // An installed add marks the scene dirty: Close asks before dropping it.
+    await p.locator(".dlg").waitFor({ timeout: 3000 }).catch(() => {});
+    if (await p.locator(".dlg").count() > 0) await p.locator(".dlg-btn", { hasText: /Don.t save/ }).last().click();
+    await p.getByText("Open folder…").waitFor({ timeout: 30000 });
+};
+const openNext = async (p, f, r) => { await close(p); await openFirst(p, f, r); };
 const waitComp = (p, n) => p.waitForFunction(
     x => document.querySelector(".insp-body")?.innerText?.includes(x) ?? false, n, { timeout: 30000 }
 ).catch(() => {});
@@ -54,7 +61,7 @@ await runCheck(async () => {
     check("AC-11: Cancel leaves the file byte-identical (DW-5.3)",
         (await readDisk(page, "C4r12Draft", "scripts/library/Rotator.ts")) === DRAFT);
     check("AC-11: Cancel attaches no Rotator", (await comps(page, "Rotator")) === 0);
-    await menu(page, "File", "Close Project");
+    await close(page);
 
     // AC-11 leg 2: zero-byte file -> written without a dialog, comp attached.
     await project(page, "C4r12Zero", sceneWith(ROOT));
@@ -66,7 +73,7 @@ await runCheck(async () => {
     await waitComp(page, "Rotator");
     check("AC-11: a zero-byte file is written without asking", (await page.locator(".dlg").count()) === 0);
     check("AC-11: a zero-byte add attaches Rotator", (await comps(page, "Rotator")) > 0);
-    await menu(page, "File", "Close Project");
+    await close(page);
 
     // AC-11 leg 3: missing file -> written without a dialog, comp attached.
     await project(page, "C4r12Missing", sceneWith(ROOT));
@@ -77,7 +84,7 @@ await runCheck(async () => {
     await waitComp(page, "Rotator");
     check("AC-11: a missing file is written without asking", (await page.locator(".dlg").count()) === 0);
     check("AC-11: a missing-file add attaches Rotator", (await comps(page, "Rotator")) > 0);
-    await menu(page, "File", "Close Project");
+    await close(page);
 
     // AC-12: two roots both named Twin; the add keeps the second, not the first.
     await project(page, "C4r12Twin", JSON.stringify({
