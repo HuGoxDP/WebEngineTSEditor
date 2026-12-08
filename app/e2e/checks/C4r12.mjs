@@ -106,11 +106,10 @@ await runCheck(async () => {
 
     // AC-12 after save + reopen of the same folder.
     await save(page);
-    await pick(page, "C4r12Twin");
-    await menu(page, "File", "Open Project");
-    await page.locator(".work").waitFor({ timeout: 30000 });
-    await page.waitForFunction(() => document.querySelector("app-hierarchy")?.innerText?.includes("Twin") ?? false, null, { timeout: 30000 });
-    await page.waitForTimeout(500);
+    // A reload of the same folder needs a fresh session: reopening it over
+    // itself in this tab is refused (one tab, one holder of the scene lock).
+    await close(page);
+    await openFirst(page, "C4r12Twin", "Twin");
     check("AC-12: the reopened scene still has two Twin roots", (await twins().count()) === 2);
     await twins().nth(0).click();
     await page.waitForTimeout(400);
