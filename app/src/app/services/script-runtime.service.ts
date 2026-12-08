@@ -14,6 +14,14 @@ import {
 import * as engine from 'WebEngineTS';
 
 /**
+ * The constructor and metadata shapes `TypeRegistry.register` takes. The
+ * engine does not export `AnyConstructor`/`ClassMeta` names, so they are
+ * derived from the one public signature that uses them.
+ */
+type RegisteredCtor = Parameters<typeof TypeRegistry.register>[1];
+type RegisteredMeta = Parameters<typeof TypeRegistry.register>[2];
+
+/**
  * The project's scripts, compiled and linked the way the platform runs them.
  *
  * @remarks
@@ -76,6 +84,16 @@ export class ScriptRuntimeService {
      */
     private readonly _classes = new Map<string, string[]>();
 
+    /**
+     * The engine's built-ins as they stood before any project class loaded.
+     * `TypeRegistry._clear()` drops them too (the engine has no `unregister`,
+     * research fact 1), so a project switch re-registers exactly these.
+     */
+    private readonly _builtins: Array<[string, RegisteredCtor, RegisteredMeta]> = [];
+
+    /** Bumped by `resetForProject`; a load pass begun earlier must not land. */
+    private _resetGen = 0;
+
     public constructor(
         private readonly _project: ProjectService,
         private readonly _console: ConsoleService,
@@ -96,6 +114,16 @@ export class ScriptRuntimeService {
         // re-exports the namespace — every import/export form the engine
         // supports, default included, works by construction (see the shim).
         this._engineShim = createEngineShim(engine as unknown as Record<string, unknown>);
+        // Snapshot the engine's built-ins now, while only they are registered:
+        // a project switch clears the registry (there is no `unregister`) and
+        // puts exactly these back. A name whose metadata cannot be recovered is
+        // skipped — a lookup miss is not worth an exception in the constructor.
+        for (const name of TypeRegistry.all) {
+            const ctor = TypeRegistry.get(name);
+            if (!ctor) continue;
+            const meta = TypeRegistry.getMeta(ctor);
+            if (meta) this._builtins.push([name, ctor, meta]);
+        }
     }
 
     /**
@@ -134,6 +162,40 @@ export class ScriptRuntimeService {
         return pass;
     }
 
+    /**
+     * Drops everything the last project's scripts put into the editor, so the
+     * next project starts from the engine's built-ins alone (C4r11 Phase 3).
+     *
+     * @remarks
+     * `TypeRegistry` has no `unregister`: clearing it also drops the built-ins,
+     * which the constructor snapshotted and this re-registers. A load pass that
+     * was already running when the project closed must not land afterwards, so
+     * the generation is bumped first and the running pass is awaited — it sees
+     * the new generation after each await and returns without writing — before
+     * the registry and the per-project maps are cleared. Callers await this:
+     * switching project while a compile is in flight then cannot leave the old
+     * project's classes behind.
+     */
+    public async resetForProject(): Promise<void> {
+        this._resetGen += 1;
+        await this._reloading?.catch(() => []);
+        this._reloading = null;
+        this._rerun = false;
+        for (const entry of this._loaded.values()) URL.revokeObjectURL(entry.url);
+        this._loaded.clear();
+        this._classes.clear();
+        TypeRegistry._clear();
+        for (const [name, ctor, meta] of this._builtins) TypeRegistry.register(name, ctor, meta);
+        this.moduleCount.set(0);
+        this.classNames.set([]);
+        this.notes.set([]);
+    }
+
+    /** Whether a reset happened since the pass captured `gen` started. */
+    private _stale(gen: number): boolean {
+        return gen !== this._resetGen;
+    }
+
     /** The pass in flight, shared by every caller that arrives while it runs. */
     private _reloading: Promise<string[]> | null = null;
 
@@ -141,6 +203,11 @@ export class ScriptRuntimeService {
     private _rerun = false;
 
     private async _reloadPass(): Promise<string[]> {
+        // A project switch (`resetForProject`) bumps the generation. Every await
+        // below is a point where the whole project can be swapped; a pass that
+        // sees a stale generation must return without touching the registry or
+        // the signals the switch is about to clear.
+        const gen = this._resetGen;
         const notes: string[] = [];
         const files = await this.scriptFiles();
         const compiled = new Map<string, string>();
@@ -176,6 +243,10 @@ export class ScriptRuntimeService {
             const previous = this._loaded.get(key);
             if (previous === undefined || previous.code !== code) fresh.set(key, code);
         }
+        // The reads and compiles are done; the project may have been switched
+        // while the last one ran (amendment 2/F). Everything below mutates the
+        // per-project maps, so it must stop here.
+        if (this._stale(gen)) return [];
         // Files that left the project must not keep a module linked against a
         // sibling it can no longer reach. A file that is still there but failed
         // to compile keeps its entry: the class it registered last time is still
@@ -235,6 +306,7 @@ export class ScriptRuntimeService {
         // URL would evaluate it again and mint a second class under the same
         // name. `fresh` is closed under importers, so a module that is not fresh
         // has no fresh dependency either.
+        if (this._stale(gen)) return [];
         const blobs = new Map<string, string>();
         const remaining = new Set(compiled.keys());
         let lastSize = -1;
@@ -260,6 +332,10 @@ export class ScriptRuntimeService {
         // module that imports a moved sibling must be imported too, or it keeps
         // the sibling's old class (see the closure above).
         for (const [path] of fresh) {
+            // An import awaits the browser's module loader: the project can be
+            // switched while it runs. Check on both sides — a stale pass must
+            // neither register the old project's classes nor write its maps.
+            if (this._stale(gen)) return [];
             let module: Record<string, unknown>;
             try {
                 module = await import(/* @vite-ignore */ blobs.get(path)!) as Record<string, unknown>;
@@ -267,6 +343,7 @@ export class ScriptRuntimeService {
                 notes.push(`${path} could not be imported: ${String(err)}`);
                 continue;
             }
+            if (this._stale(gen)) return [];
             const names: string[] = [];
             for (const value of Object.values(module)) {
                 const name = this._register(value);
@@ -279,6 +356,9 @@ export class ScriptRuntimeService {
             this._classes.set(path, names);
             imported.push(...names);
         }
+        // The last import can land after the switch too; do not publish its
+        // result over the cleared state.
+        if (this._stale(gen)) return [];
         // What the project has is what compiled; what was imported is the part
         // of it that changed.
         this.moduleCount.set(compiled.size);

@@ -1,6 +1,7 @@
 import { Injectable, computed, signal } from '@angular/core';
 import { DialogService } from '../dialogs/dialog.service';
 import { I18nService } from '../i18n/i18n.service';
+import { PlayModeService } from './play-mode.service';
 import { ProjectService } from './project.service';
 import { ScriptRuntimeService } from './script-runtime.service';
 
@@ -63,6 +64,7 @@ export class CodeEditorService {
         private readonly _runtime: ScriptRuntimeService,
         private readonly _dialog: DialogService,
         private readonly _i18n: I18nService,
+        private readonly _play: PlayModeService,
     ) {
         window.addEventListener('focus', () => void this.checkOutsideEdits());
     }
@@ -149,17 +151,39 @@ export class CodeEditorService {
      */
     public async save(text: string, current?: () => string): Promise<boolean> {
         const file = this.file();
+        if (!file) return false;
+        // A focus check already owns the disk-read window: its per-file reads
+        // could see this save's write before the stamp update, so a press now
+        // is kept and run when the check ends instead of being dropped (C4
+        // review R4-G3, DEBT-3). A second press replaces the first — it is the
+        // same save.
+        if (this._checking) {
+            this._pendingSave = () => this._saveAfterCheck(file, text, current);
+            return false;
+        }
         // A second press while a save is in flight is the same save: the first
         // has the buffer, and letting the second run would see the first's own
         // write as an outside change (C4 review R4). The buffer stays dirty if
-        // it moved again, so nothing typed is lost by the skip. A focus check
-        // already in flight is the same window from the other side: its
-        // per-file reads could see this save's write before the stamp update,
-        // so the save stands down until the check is done (C4 review R4-G3).
-        if (!file || this._saving || this._checking) return false;
+        // it moved again, so nothing typed is lost by the skip.
+        if (this._saving) return false;
+        return this._write(file, text, current);
+    }
+
+    private async _write(file: CodeFile, text: string, current?: () => string): Promise<boolean> {
         this._saving = true;
         try {
             if (await this._changedOnDisk(file.path) && !await this._askReplace(file)) return false;
+            // A file deleted or renamed outside is never recreated behind the
+            // author's back: the press writes nothing, says so, and the buffer
+            // keeps its text and stays dirty (DEBT-2, amendment 2026-12-08).
+            if (await this._project.modifiedAt(file.path).catch(() => null) === null) {
+                await this._dialog.alert(
+                    this._i18n.t('code.savedFileGone', { path: file.path }),
+                    undefined,
+                    this._i18n.t('dialog.ok'),
+                );
+                return false;
+            }
             try {
                 await this._project.write(file.path, text);
             } catch (err) {
@@ -177,6 +201,22 @@ export class CodeEditorService {
             this._saving = false;
         }
     }
+
+    /**
+     * Runs the press a focus check held back, once that check is done (DEBT-3).
+     * It is dropped when the editor went into Play (a save in Play writes
+     * nothing, U-5), another file opened, or the buffer stopped being dirty —
+     * the press was meant for the state that is gone. The text is re-read from
+     * the live buffer (amendment 7), so a queued save never writes stale text
+     * over an outside edit the author has just accepted.
+     */
+    private async _saveAfterCheck(file: CodeFile, text: string, current?: () => string): Promise<void> {
+        if (this._play.isPlaying() || this._saving || this.file()?.path !== file.path || !this._dirty()) return;
+        await this._write(file, current?.() ?? text, current);
+    }
+
+    /** A press held back while a focus check owns the disk-read window. */
+    private _pendingSave: (() => Promise<void>) | null = null;
 
     /** Whether a save is in flight — its own write is not an outside change. */
     private _saving = false;
@@ -296,6 +336,11 @@ export class CodeEditorService {
             console.warn('[Script] Could not check the scripts for outside changes', err);
         } finally {
             this._checking = false;
+            // A press held back while this check owned the disk-read window runs
+            // now, after the check has taken the stamps it needed (DEBT-3).
+            const pending = this._pendingSave;
+            this._pendingSave = null;
+            if (pending) await pending();
         }
     }
 
