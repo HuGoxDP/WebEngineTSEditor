@@ -121,6 +121,7 @@ export const en = {
     'code.overwriteMessage': '{path} was changed outside the editor since you opened it. Saving will replace that version.',
     'code.discardTitle': 'Discard unsaved changes?',
     'code.discardMessage': '{name} has unsaved changes. Opening {path} replaces them.',
+    'code.savedFileGone': '{path} was deleted or renamed outside the editor — not saved',
 
     // ── viewport ────────────────────────────────────────────────────
     'vp.pivot': 'Pivot',
