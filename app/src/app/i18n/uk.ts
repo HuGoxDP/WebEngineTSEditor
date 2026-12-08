@@ -32,6 +32,8 @@ export const uk: Record<MessageKey, string> = {
     'edit.cut': 'Вирізати',
     'edit.copy': 'Копіювати',
     'edit.paste': 'Вставити',
+    'edit.pasteAsChild': 'Вставити як дочірній',
+    'edit.selectChildren': 'Вибрати дочірні',
     'edit.duplicate': 'Дублювати',
     'edit.delete': 'Видалити',
     'edit.selectAll': 'Вибрати все',
@@ -40,6 +42,8 @@ export const uk: Record<MessageKey, string> = {
     'edit.preferences': 'Налаштування…',
 
     'go.createEmpty': 'Створити порожній',
+    'go.createEmptyChild': 'Створити порожній дочірній',
+    'go.createEmptyParent': 'Створити порожній батьківський',
     'go.3dObject': '3D-об’єкт',
     'go.cube': 'Куб',
     'go.sphere': 'Сфера',
@@ -177,6 +181,11 @@ export const uk: Record<MessageKey, string> = {
     'hier.unsaved': 'Є незбережені зміни',
     'hier.renameTitle': 'Перейменувати',
     'hier.renameLabel': 'Нова назва',
+    'hier.searchHint': 'Назва або t:Тип',
+    'hier.hide': 'Сховати у вікні Scene',
+    'hier.show': 'Показати у вікні Scene',
+    'hier.lockPick': 'Вимкнути вибір у вікні Scene',
+    'hier.unlockPick': 'Увімкнути вибір у вікні Scene',
 
     // ── inspector ───────────────────────────────────────────────────
     'insp.empty': 'Виберіть об’єкт, щоб побачити його властивості.',
@@ -296,6 +305,7 @@ export const uk: Record<MessageKey, string> = {
     'prefs.fromSource': 'запущено з вихідного коду',
     'prefs.storedLocally': 'Налаштування зберігаються в цьому браузері, а не в проєкті.',
     'sc.preferences': 'Налаштування',
+    'sc.hierarchyNavigate': 'Рух по ієрархії',
 
     // ── new project wizard ──────────────────────────────────────────
     'file.newProject': 'Новий проєкт…',
