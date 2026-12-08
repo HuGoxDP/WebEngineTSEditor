@@ -1,5 +1,6 @@
 import { Injectable, inject } from '@angular/core';
 import { CodeEditorService } from './code-editor.service';
+import { ScriptRuntimeService } from './script-runtime.service';
 import {
     BoxCollider,
     Camera,
@@ -106,6 +107,7 @@ export class CommandsService {
     private readonly _fileIo = inject(FileIoService);
     private readonly _project = inject(ProjectService);
     private readonly _code = inject(CodeEditorService);
+    private readonly _runtime = inject(ScriptRuntimeService);
     private readonly _viewport = inject(ViewportService);
     private readonly _dialog = inject(DialogService);
     private readonly _i18n = inject(I18nService);
@@ -241,6 +243,13 @@ export class CommandsService {
         // from under it). Abort before the write, so nothing lands on disk for
         // a target the add could not attach to anyway (BH1-DEd, DEBT -74).
         if (!path) return;
+        // The add can outlive its project: `fileState` and the replace dialog
+        // both await, and the author can switch projects meanwhile. Every
+        // landing point re-checks this, so nothing is written into — or
+        // registered in — a project that is no longer the one the target was
+        // picked in (C4r11 Phase 2, amendment E).
+        const projectId = this._project.projectId();
+        const switched = () => !this._project.isOpen() || this._project.projectId() !== projectId;
         this.run(async () => {
             if (!this._library.isInstalled(entry)) {
                 // fileState resolves the name case-insensitively (C4r12a), so
@@ -248,6 +257,7 @@ export class CommandsService {
                 // variant is asked about and written on its own path, never
                 // as a second file next to it.
                 const { state, path: file } = await this._library.fileState(entry);
+                if (switched()) return;
                 if (state === 'present') {
                     const replace = await this._dialog.confirm({
                         title: this._i18n.t('insp.libraryReplaceTitle', { name: entry.name }),
@@ -256,9 +266,12 @@ export class CommandsService {
                         cancelLabel: this._i18n.t('dialog.cancel'),
                         danger: true,
                     });
-                    if (!replace) return;
+                    if (!replace || switched()) return;
                 }
                 const existed = this._project.exists(file);
+                // The write itself must not start for a project that changed
+                // while the dialog above was open.
+                if (switched()) return;
                 try {
                     await this._project.write(file, entry.source);
                 } catch (err) {
@@ -275,6 +288,10 @@ export class CommandsService {
                 }
                 await this._code.reloadScripts();
             }
+            // The compile above awaited too; attaching the component and
+            // recording history in a replaced project would corrupt the new
+            // one's undo stack with an object it does not own.
+            if (switched()) return;
             const ctor = this._library.ctorOf(entry.name);
             if (!ctor) {
                 await this.fail(this._i18n.t('insp.libraryFailed', { name: entry.name }));
@@ -426,6 +443,11 @@ export class CommandsService {
                 // switch stands the workspace down until the scene is in place.
                 this._project.status.set('closed');
                 await this._project.createInBrowser(result.meta);
+                // Same stand-down as _enter: the previous project's classes and
+                // buffer must not survive into the new one (C4r11 Phase 2).
+                await this._runtime.resetForProject();
+                this._code.reset();
+                this._resetScene();
                 await this._settle();
             }
             if (result.template === 'lightCamera') this._buildLightAndCamera();
@@ -514,6 +536,10 @@ export class CommandsService {
         this._stopPlay();
         this.run(async () => {
             if (!await this._confirmDiscard() || !await this._code.confirmDiscard()) return;
+            // The previous project's classes must not outlive its scene: they
+            // are dropped before the new project's scripts load, or a typeName
+            // common to both would resolve to the old class (C4r11 Phase 2).
+            await this._runtime.resetForProject();
             this._code.reset();
             this._resetScene();
             this._doc.releaseLock();
@@ -533,6 +559,9 @@ export class CommandsService {
         // an edit made while the new project's scripts load is wiped by the
         // scene reset that follows (C4 review R4-G3).
         this._project.status.set('closed');
+        // A load pass of the old project may still be linking; stop it before
+        // the registry is cleared, or its classes would land in the new one.
+        await this._runtime.resetForProject();
         this._code.reset();
         this._resetScene();
         await this._project.adopt(handle, layout);
