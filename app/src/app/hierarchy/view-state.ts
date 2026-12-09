@@ -139,6 +139,11 @@ export class ViewMemory {
     clear(): void {
         this._flags = new Map();
     }
+
+    /** Whether any flag is remembered. */
+    isEmpty(): boolean {
+        return this._flags.size === 0;
+    }
 }
 
 // ── The file format ─────────────────────────────────────────────────
@@ -228,4 +233,377 @@ export function writeHierarchyFile(file: HierarchyFile): string {
     }
     const body = { version: 1, scenes };
     return JSON.stringify(body, null, 2) + '\n';
+}
+
+// ── The store ───────────────────────────────────────────────────────
+
+/**
+ * The ports a `ViewStore` runs on. Everything the store needs of the engine,
+ * the disk and the editor is reached through these, so the store itself stays
+ * pure and testable with fakes.
+ */
+export interface ViewPorts<T> {
+    roots(): readonly T[];
+    name(n: T): string;
+    children(n: T): readonly T[];
+    parent(n: T): T | null;
+    playing(): boolean;
+    /** Id of the open project; null: none open, or a switch is running. */
+    project(): string | null;
+    /** null: not found; rejects on any other error. */
+    read(): Promise<string | null>;
+    write(text: string): Promise<void>;
+    changed(): void;
+    warn(message: string): void;
+}
+
+// The outcome of an open's read, as a later write job sees it.
+interface LoadOutcome {
+    rejected: boolean;
+    foreign: boolean;
+    flags: SceneFlags | null;
+}
+
+// One open's read: the token it started under and the promise a write job awaits.
+interface LoadRecord {
+    token: number;
+    settled: boolean;
+    outcome: LoadOutcome;
+    promise: Promise<LoadOutcome>;
+}
+
+// A serial write. `load` is the open's read the job was created under; when that
+// read was still in flight at creation, the job must fold in the flags it brings.
+interface WriteJob {
+    projectId: string | null;
+    path: string;
+    flags: SceneFlags;
+    load: LoadRecord | null;
+    loadWasPending: boolean;
+}
+
+/**
+ * The hierarchy view state: the three flags per node, held live on the nodes
+ * and remembered by key across every scene rebuild. All the rules of capture,
+ * restore and writing live here, driven through {@link ViewPorts}.
+ */
+export class ViewStore<T> {
+    private readonly _ports: ViewPorts<T>;
+    // One live set of nodes per flag.
+    private readonly _collapsed = new Set<T>();
+    private readonly _hidden = new Set<T>();
+    private readonly _locked = new Set<T>();
+    private readonly _memory = new ViewMemory();
+    private _path: string | null = null;
+    private _captureOff = false;
+    private _openToken = 0;
+    private _load: LoadRecord | null = null;
+    private readonly _foreignWarned = new Set<string>();
+    private _chain: Promise<void> = Promise.resolve();
+
+    constructor(ports: ViewPorts<T>) {
+        this._ports = ports;
+    }
+
+    // ── Reads ────────────────────────────────────────────────────────
+
+    /** Whether `n` itself carries the flag. */
+    public has(n: T, flag: ViewFlag): boolean {
+        return this._setOf(flag).has(n);
+    }
+
+    /** Whether `n` or one of its ancestors carries the flag (D6: inherited). */
+    public hasInherited(n: T, flag: ViewFlag): boolean {
+        let node: T | null = n;
+        while (node !== null) {
+            if (this._setOf(flag).has(node)) return true;
+            node = this._ports.parent(node);
+        }
+        return false;
+    }
+
+    // ── Changes ──────────────────────────────────────────────────────
+
+    /**
+     * Sets `flag` on every node in `nodes`. While playing or with capture off,
+     * only the live sets change. Otherwise the tree is captured and, when there
+     * is a path, a write of the new flags is queued.
+     */
+    public set(nodes: readonly T[], flag: ViewFlag, on: boolean): void {
+        const set = this._setOf(flag);
+        let changed = false;
+        for (const node of nodes) {
+            const has = set.has(node);
+            if (on && !has) { set.add(node); changed = true; }
+            else if (!on && has) { set.delete(node); changed = true; }
+        }
+        if (!changed) return;
+        this._ports.changed();
+        if (this._ports.playing() || this._captureOff) return;
+        this._capture();
+        if (this._path !== null) {
+            this._queueWrite(this._path, this._flags());
+        }
+    }
+
+    // ── Scene lifecycle ─────────────────────────────────────────────
+
+    /**
+     * Captures the live tree before a snapshot or clear. When `clearing`, turns
+     * capture off so a second `clear()`, a partial tree left by a load that
+     * threw, and the played tree at Stop are never captured.
+     */
+    public beforeSnapshot(clearing: boolean): void {
+        this._capture();
+        if (clearing) this._captureOff = true;
+    }
+
+    /** Refills the live sets from the memory by key, turns capture back on. */
+    public afterLoad(): void {
+        this._refillFromMemory();
+        this._captureOff = false;
+        this._ports.changed();
+    }
+
+    /** The live tree's flags for the open scene, as a `SceneFlags`. */
+    public flags(): SceneFlags {
+        return this._flags();
+    }
+
+    /**
+     * Points the store at `path` and, with a path, reads that scene's flags.
+     * The synchronous part clears the live state and opens a fresh read; a
+     * stale or rejected read is dropped or warned, never thrown.
+     */
+    public async sceneOpened(path: string | null): Promise<void> {
+        this._clearLive();
+        this._path = path;
+        this._captureOff = false;
+        this._openToken++;
+        this._ports.changed();
+        if (path === null) {
+            this._load = null;
+            return;
+        }
+        const token = this._openToken;
+        const record: LoadRecord = {
+            token,
+            settled: false,
+            outcome: { rejected: false, foreign: false, flags: null },
+            promise: new Promise(async (resolve) => {
+                let outcome: LoadOutcome;
+                try {
+                    const text = await this._ports.read();
+                    const result = readHierarchyFile(text);
+                    if (result.kind === 'foreign') {
+                        outcome = { rejected: false, foreign: true, flags: null };
+                    } else {
+                        // Only this scene's flags; the others are untouched here.
+                        const scene = result.file.scenes[path] ?? emptyFlags();
+                        outcome = { rejected: false, foreign: false, flags: scene };
+                    }
+                } catch {
+                    outcome = { rejected: true, foreign: false, flags: null };
+                }
+                record.settled = true;
+                record.outcome = outcome;
+                resolve(outcome);
+            }),
+        };
+        this._load = record;
+        const outcome = await record.promise;
+        // A later open has superseded this one: drop the result.
+        if (this._openToken !== token) return;
+        if (outcome.rejected) {
+            this._ports.warn('Could not read the hierarchy state');
+            return;
+        }
+        if (outcome.flags !== null) {
+            this._memory.load(outcome.flags);
+            if (!this._ports.playing()) {
+                this._addMemoryToSets();
+            }
+            this._ports.changed();
+        }
+    }
+
+    /**
+     * Renames the open scene's path to `path` and writes `flags` for it.
+     * Resolves when that write has ended, not before.
+     */
+    public async savedAs(path: string, flags: SceneFlags): Promise<void> {
+        this._path = path;
+        await this._queueWrite(path, flags);
+    }
+
+    /** Awaits the write chain so a close or switch settles everything. */
+    public async flush(): Promise<void> {
+        await this._chain;
+    }
+
+    // ── internal ─────────────────────────────────────────────────────
+
+    private _setOf(flag: ViewFlag): Set<T> {
+        return flag === 'collapsed' ? this._collapsed : flag === 'hidden' ? this._hidden : this._locked;
+    }
+
+    private _clearLive(): void {
+        this._collapsed.clear();
+        this._hidden.clear();
+        this._locked.clear();
+        this._memory.clear();
+    }
+
+    // The live tree's flags as a SceneFlags, over live nodes only, lists sorted.
+    private _flags(): SceneFlags {
+        const out = emptyFlags();
+        const live = this._liveFlags();
+        for (const [key, set] of live) {
+            for (const flag of set) out[flag].push(key);
+        }
+        for (const flag of VIEW_FLAGS) out[flag].sort();
+        return out;
+    }
+
+    // Map every live key to the flags its live node carries.
+    private _liveFlags(): Map<string, Set<ViewFlag>> {
+        const keys = keysOf(this._ports.roots(), this._ports.name, this._ports.children);
+        const out = new Map<string, Set<ViewFlag>>();
+        for (const [node, key] of keys) {
+            const set = new Set<ViewFlag>();
+            if (this._collapsed.has(node)) set.add('collapsed');
+            if (this._hidden.has(node)) set.add('hidden');
+            if (this._locked.has(node)) set.add('locked');
+            if (set.size > 0) out.set(key, set);
+        }
+        return out;
+    }
+
+    // Capture the live tree into the memory, per the capture rules.
+    private _capture(): void {
+        if (this._ports.playing() || this._captureOff) return;
+        // Nothing to capture when every live set and the memory are empty.
+        if (!this._hasAnyLive() && this._memory.isEmpty()) return;
+        this._memory.capture(this._liveFlags());
+    }
+
+    private _hasAnyLive(): boolean {
+        return this._collapsed.size > 0 || this._hidden.size > 0 || this._locked.size > 0;
+    }
+
+    // Refill the live sets from the memory, resolving each key back to a live
+    // node. Destroyed objects drop out; keys not live keep their memory entry.
+    private _refillFromMemory(): void {
+        this._collapsed.clear();
+        this._hidden.clear();
+        this._locked.clear();
+        this._addMemoryToSets();
+    }
+
+    // Add the memory's flags to the live sets, by key. A node not live keeps its
+    // memory entry but is not in any set (destroyed objects drop out).
+    private _addMemoryToSets(): void {
+        const keys = keysOf(this._ports.roots(), this._ports.name, this._ports.children);
+        for (const [node, key] of keys) {
+            const flags = this._memory.flagsOf(key);
+            if (flags.size === 0) continue;
+            for (const flag of flags) this._setOf(flag).add(node);
+        }
+    }
+
+    // Queue a write of `flags` for `path`; returns the chain so a caller can await it.
+    private _queueWrite(path: string, flags: SceneFlags): Promise<void> {
+        const load = this._load;
+        const job: WriteJob = {
+            projectId: this._ports.project(),
+            path,
+            flags,
+            load,
+            loadWasPending: load !== null && !load.settled,
+        };
+        this._chain = this._chain.then(() => this._runJob(job)).catch(() => { /* a job never rejects */ });
+        return this._chain;
+    }
+
+    private async _runJob(job: WriteJob): Promise<void> {
+        // 1. Await the open's read the job was created under.
+        let loaded: LoadOutcome | null = null;
+        if (job.load !== null) {
+            loaded = await job.load.promise;
+            // 2. When the read was still in flight at creation, fold in its flags.
+            if (job.loadWasPending && loaded !== null && !loaded.rejected && !loaded.foreign && loaded.flags !== null) {
+                this._mergeInto(job.flags, loaded.flags, job.path);
+            }
+        }
+        // 3. A rejected read: no write of this token ever runs.
+        if (loaded !== null && loaded.rejected) return;
+
+        // 4. The project must still be the one the job was made in.
+        if (job.projectId === null || this._ports.project() !== job.projectId) return;
+
+        // 5. Read the file.
+        let text: string | null;
+        try {
+            text = await this._ports.read();
+        } catch {
+            this._ports.warn('Could not read the hierarchy state');
+            return;
+        }
+        const result = readHierarchyFile(text);
+        if (result.kind === 'foreign') {
+            // One warn per project id, then stop — a newer editor's file is kept.
+            if (job.projectId !== null && !this._foreignWarned.has(job.projectId)) {
+                this._foreignWarned.add(job.projectId);
+                this._ports.warn("A newer editor's hierarchy state was kept");
+            }
+            return;
+        }
+
+        // 6. Replace only this path's entry.
+        const file = result.file;
+        const before = file.scenes[job.path];
+        const changed = entryChanged(before, job.flags);
+        file.scenes[job.path] = flagsOfScene(job.flags);
+
+        // 7. No change: stop without writing.
+        if (!changed) return;
+
+        // 8. Test the project again, then write with no await between.
+        if (this._ports.project() !== job.projectId) return;
+        try {
+            await this._ports.write(writeHierarchyFile(file));
+        } catch {
+            // 9. A failed write keeps the flags; the next change or save retries.
+            this._ports.warn('Could not save the hierarchy state');
+        }
+    }
+
+    // Fold `other`'s flags for `path` into `target`, de-duplicating keys.
+    private _mergeInto(target: SceneFlags, other: SceneFlags, path: string): void {
+        // `other` is one scene's flags; merge it under `path`'s entry.
+        for (const flag of VIEW_FLAGS) {
+            const have = new Set(target[flag]);
+            for (const key of other[flag]) have.add(key);
+            target[flag] = [...have];
+        }
+    }
+}
+
+// A stored entry equals the new flags when both carry the same keys per list.
+function entryChanged(before: SceneFlags | undefined, after: SceneFlags): boolean {
+    if (before === undefined) {
+        return after.collapsed.length > 0 || after.hidden.length > 0 || after.locked.length > 0;
+    }
+    const setOf = (list: string[]) => new Set(list);
+    for (const flag of VIEW_FLAGS) {
+        if (listEqual(setOf(before[flag]), setOf(after[flag]))) continue;
+        return true;
+    }
+    return false;
+}
+
+function listEqual(a: Set<string>, b: Set<string>): boolean {
+    if (a.size !== b.size) return false;
+    for (const x of a) if (!b.has(x)) return false;
+    return true;
 }
