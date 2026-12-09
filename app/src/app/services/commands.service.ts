@@ -29,6 +29,7 @@ import { defaultMeta, type ProjectMeta } from './project-templates';
 import { FileIoService } from './file-io.service';
 import { ProjectService, type ProjectEntry, type ProjectFolderHandle, type RecentProject } from './project.service';
 import { PlayModeService } from './play-mode.service';
+import { HierarchyStateService } from './hierarchy-state.service';
 import { ViewportService } from '../viewport.service';
 import { DialogService } from '../dialogs/dialog.service';
 import { SettingsDialogComponent } from '../settings/settings-dialog.component';
@@ -114,6 +115,7 @@ export class CommandsService {
     private readonly _doc = inject(DocumentService);
     private readonly _library = inject(LibraryService);
     private readonly _play = inject(PlayModeService);
+    private readonly _hierarchy = inject(HierarchyStateService);
 
     constructor() {
         window.addEventListener('focus', () => void this._checkDisk());
@@ -441,6 +443,7 @@ export class CommandsService {
                 // The browser's own store: no folder to make, no permission to ask.
                 // The same settle guard as _enter: from an open workspace, the
                 // switch stands the workspace down until the scene is in place.
+                await this._hierarchy.flush();
                 this._project.status.set('closed');
                 await this._project.createInBrowser(result.meta);
                 // Same stand-down as _enter: the previous project's classes and
@@ -536,6 +539,9 @@ export class CommandsService {
         this._stopPlay();
         this.run(async () => {
             if (!await this._confirmDiscard() || !await this._code.confirmDiscard()) return;
+            // The hierarchy flags settle before the project goes: a close that
+            // loses them would make a reopen show the old flags again.
+            await this._hierarchy.flush();
             // The previous project's classes must not outlive its scene: they
             // are dropped before the new project's scripts load, or a typeName
             // common to both would resolve to the old class (C4r11 Phase 2).
@@ -558,6 +564,7 @@ export class CommandsService {
         // and its menus and shortcuts — stands down until _settle is done, or
         // an edit made while the new project's scripts load is wiped by the
         // scene reset that follows (C4 review R4-G3).
+        await this._hierarchy.flush();
         this._project.status.set('closed');
         // A load pass of the old project may still be linking; stop it before
         // the registry is cleared, or its classes would land in the new one.
@@ -605,6 +612,7 @@ export class CommandsService {
         this._history.clear();
         this._project.scenePath.set(null);
         this._doc.noteBlank();
+        void this._hierarchy.sceneOpened(null);
     }
 
     /**
@@ -618,6 +626,7 @@ export class CommandsService {
             const text = await this._project.readText(DEFAULT_SCENE);
             if (await this._loadSceneText('main.scene.json', text)) {
                 this._project.scenePath.set(DEFAULT_SCENE);
+                void this._hierarchy.sceneOpened(DEFAULT_SCENE);
                 await this._doc.noteLoaded(DEFAULT_SCENE);
             }
         } catch (err) {
@@ -709,6 +718,7 @@ export class CommandsService {
         if (!await this._confirmDiscard()) return;
         if (await this._loadSceneText(file.name, file.text)) {
             this._project.scenePath.set(null);
+            void this._hierarchy.sceneOpened(null);
             await this._doc.discardAutosave();
         }
     }
@@ -727,6 +737,7 @@ export class CommandsService {
         }
         if (await this._loadSceneText(entry.name, text)) {
             this._project.scenePath.set(entry.path);
+            void this._hierarchy.sceneOpened(entry.path);
             await this._doc.noteLoaded(entry.path);
             await this._doc.discardAutosave();
         }
@@ -860,6 +871,7 @@ export class CommandsService {
      *   serialized, so edits made while the write is in flight stay "unsaved".
      */
     private async _writeScene(path: string, revision: number): Promise<boolean> {
+        const flags = this._hierarchy.flags();
         const text = JSON.stringify(this._scene.serialize(), null, 2);
         try {
             await this._project.write(path, `${text}\n`);
@@ -869,6 +881,7 @@ export class CommandsService {
         }
         this._project.scenePath.set(path);
         await this._doc.noteSaved(path, revision);
+        await this._hierarchy.savedAs(path, flags);
         console.log(this._i18n.t('scene.saved', { path }));
         return true;
     }

@@ -22,6 +22,16 @@ export class SceneService {
     /** Current list of root GameObjects (captured on each revision). */
     public readonly roots = signal<GameObject[]>([]);
 
+    /**
+     * Runs before a scene is snapshotted or cleared: `clearing` is true when
+     * the snapshot is for a `clear()` (undo, Play, project switch) and false
+     * when it is for a `serialize()` (Save, undo history).
+     */
+    public readonly beforeSnapshot = new Set<(clearing: boolean) => void>();
+
+    /** Runs after a `loadFromJSON` has replaced the scene contents. */
+    public readonly afterLoad = new Set<() => void>();
+
     constructor() {
         this._refresh();
     }
@@ -59,6 +69,9 @@ export class SceneService {
 
     /** Removes every GameObject from the active scene. */
     public clear(): void {
+        for (const cb of this.beforeSnapshot) {
+            try { cb(true); } catch (err) { console.error('[SceneService] beforeSnapshot(true)', err); }
+        }
         for (const go of [...SceneManager.activeScene.getRootGameObjects()]) {
             go.destroyImmediate();
         }
@@ -67,13 +80,27 @@ export class SceneService {
 
     /** Serializes the active scene to a JSON snapshot. */
     public serialize(): SerializedScene {
+        for (const cb of this.beforeSnapshot) {
+            try { cb(false); } catch (err) { console.error('[SceneService] beforeSnapshot(false)', err); }
+        }
         return SceneSerializer.serializeScene(SceneManager.activeScene);
     }
 
     /** Replaces the active scene contents with the given snapshot. */
     public loadFromJSON(json: SerializedScene): void {
         this.clear();
-        SceneSerializer.deserializeScene(json);
+        let deserialized = false;
+        try {
+            SceneSerializer.deserializeScene(json);
+            deserialized = true;
+        } catch (err) {
+            console.error('[SceneService] loadFromJSON: deserialize failed', err);
+        }
+        if (deserialized) {
+            for (const cb of this.afterLoad) {
+                try { cb(); } catch (err) { console.error('[SceneService] afterLoad', err); }
+            }
+        }
         this._refresh();
     }
 
