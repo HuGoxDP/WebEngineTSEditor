@@ -144,6 +144,23 @@ export class ViewMemory {
     isEmpty(): boolean {
         return this._flags.size === 0;
     }
+
+    /**
+     * Moves the remembered flags from one key to another: the source key is
+     * deleted and the destination key is set to `flags` (its existing flags
+     * already folded in by the caller). The memory is keyed by name-path, so a
+     * rename — the object the memory remembers by key — must shift its entry.
+     */
+    move(from: string, to: string, flags: ReadonlySet<ViewFlag>): void {
+        this._flags.delete(from);
+        if (flags.size === 0) return;
+        const set = this._flags.get(to);
+        if (set === undefined) {
+            this._flags.set(to, new Set(flags));
+        } else {
+            for (const f of flags) set.add(f);
+        }
+    }
 }
 
 // ── The file format ─────────────────────────────────────────────────
@@ -294,6 +311,11 @@ export class ViewStore<T> {
     private readonly _hidden = new Set<T>();
     private readonly _locked = new Set<T>();
     private readonly _memory = new ViewMemory();
+    // The previous live tree, as node → { key, parentKey }: what a follow of a
+    // rename (the object the memory remembers by key) matches on.
+    private _prevKeys: Map<T, { key: string; parentKey: string }> | null = null;
+    // The current live tree, in the same shape.
+    private _curKeys: Map<T, { key: string; parentKey: string }> = new Map();
     private _path: string | null = null;
     private _captureOff = false;
     private _openToken = 0;
@@ -340,6 +362,8 @@ export class ViewStore<T> {
         if (!changed) return;
         this._ports.changed();
         if (this._ports.playing() || this._captureOff) return;
+        // A rename since the last refresh is followed by the capture, so the
+        // flag lands on the new key, not the orphaned old one.
         this._capture();
         if (this._path !== null) {
             this._queueWrite(this._path, this._flags());
@@ -360,6 +384,8 @@ export class ViewStore<T> {
 
     /** Refills the live sets from the memory by key, turns capture back on. */
     public afterLoad(): void {
+        this._refreshLive();
+        this._followRenames();
         this._refillFromMemory();
         this._captureOff = false;
         this._ports.changed();
@@ -452,10 +478,13 @@ export class ViewStore<T> {
         this._hidden.clear();
         this._locked.clear();
         this._memory.clear();
+        this._prevKeys = null;
+        this._curKeys = new Map();
     }
 
     // The live tree's flags as a SceneFlags, over live nodes only, lists sorted.
     private _flags(): SceneFlags {
+        this._refreshLive();
         const out = emptyFlags();
         const live = this._liveFlags();
         for (const [key, set] of live) {
@@ -467,23 +496,80 @@ export class ViewStore<T> {
 
     // Map every live key to the flags its live node carries.
     private _liveFlags(): Map<string, Set<ViewFlag>> {
-        const keys = keysOf(this._ports.roots(), this._ports.name, this._ports.children);
         const out = new Map<string, Set<ViewFlag>>();
-        for (const [node, key] of keys) {
+        for (const [node, record] of this._curKeys) {
             const set = new Set<ViewFlag>();
             if (this._collapsed.has(node)) set.add('collapsed');
             if (this._hidden.has(node)) set.add('hidden');
             if (this._locked.has(node)) set.add('locked');
-            if (set.size > 0) out.set(key, set);
+            if (set.size > 0) out.set(record.key, set);
         }
         return out;
     }
 
-    // Capture the live tree into the memory, per the capture rules.
+    // Recompute the current live tree (node → { key, parentKey }), keeping the
+    // previous one so a follow can match a renamed object on it.
+    private _refreshLive(): void {
+        const computed = this._computeKeys();
+        this._prevKeys = this._curKeys.size > 0 ? this._curKeys : this._prevKeys;
+        this._curKeys = computed;
+    }
+
+    // Follow a rename: an object the memory still knows by its *old* key that
+    // now carries a new key (same node, name changed). Move the remembered flags
+    // from the old key to the new key so `flags()`, `capture` and `savedAs` see
+    // the current name, not the orphaned old one. A destroyed object drops out;
+    // a reused name is a different object and keeps its own entry.
+    private _followRenames(): void {
+        const prev = this._prevKeys;
+        if (prev === null) return;
+        for (const [node, old] of prev) {
+            const now = this._curKeys.get(node);
+            if (now === undefined) continue;      // destroyed: it drops out
+            if (now.key === old.key) continue;     // no rename
+            const remembered = this._memory.flagsOf(old.key);
+            if (remembered.size === 0) continue;
+            // Move the old key's remembered flags onto the new key.
+            const moved = new Set(remembered);
+            const existing = this._memory.flagsOf(now.key);
+            for (const f of existing) moved.add(f);
+            this._memory.move(old.key, now.key, moved);
+        }
+        this._prevKeys = null;
+    }
+
+    // Compute the current live tree as node → { key, parentKey }, walking an
+    // explicit stack; a root's parent key is "".
+    private _computeKeys(): Map<T, { key: string; parentKey: string }> {
+        const ports = this._ports;
+        const out = new Map<T, { key: string; parentKey: string }>();
+        for (const root of ports.roots()) {
+            out.set(root, { key: keysOf([root], ports.name, ports.children).get(root)!, parentKey: '' });
+        }
+        const stack: T[] = [...ports.roots()];
+        while (stack.length > 0) {
+            const node = stack.pop()!;
+            const parentKey = out.get(node)!.parentKey;
+            for (const kid of ports.children(node)) {
+                const key = parentKey === ''
+                    ? keysOf([kid], ports.name, ports.children).get(kid)!
+                    : parentKey + '/' + segmentOf(ports.name(kid));
+                out.set(kid, { key, parentKey });
+                stack.push(kid);
+            }
+        }
+        return out;
+    }
+
+    // Capture the live tree into the memory, per the capture rules. A refresh
+    // first, so the keys are current, and the memory key shifts with any rename
+    // the tree just underwent.
     private _capture(): void {
         if (this._ports.playing() || this._captureOff) return;
         // Nothing to capture when every live set and the memory are empty.
         if (!this._hasAnyLive() && this._memory.isEmpty()) return;
+        this._refreshLive();
+        this._followRenames();
         this._memory.capture(this._liveFlags());
     }
 
@@ -503,9 +589,9 @@ export class ViewStore<T> {
     // Add the memory's flags to the live sets, by key. A node not live keeps its
     // memory entry but is not in any set (destroyed objects drop out).
     private _addMemoryToSets(): void {
-        const keys = keysOf(this._ports.roots(), this._ports.name, this._ports.children);
-        for (const [node, key] of keys) {
-            const flags = this._memory.flagsOf(key);
+        this._refreshLive();
+        for (const [node, record] of this._curKeys) {
+            const flags = this._memory.flagsOf(record.key);
             if (flags.size === 0) continue;
             for (const flag of flags) this._setOf(flag).add(node);
         }
