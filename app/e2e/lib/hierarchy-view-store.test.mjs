@@ -108,167 +108,79 @@ test("DW-2.1: undo a rename A → B keeps B hidden", async () => {
     await s.sceneOpened("assets/scenes/main.scene.json");
     s.set([t.byName.A], "hidden", true);
     s.beforeSnapshot(false);
-    // The rename: A is gone, B is a fresh object.
+    // Rename A to B in place: the same node object, now keyed under "B".
+    t.byName.A.name = "B";
+    s.beforeSnapshot(true);
+    // The load rebuilds the tree, so the nodes are new objects.
     const t2 = treeOf(["B", "Q"]);
     f.state.roots = t2.roots;
-    // The key of B is "B", but A's remembered key is "A". The memory is by key;
-    // after a rename the key changed. The plan says the flag follows by key —
-    // a rename changes the key, so the flag is NOT preserved for B.
-    // Wait: the plan says "hidden objects stay hidden after undoing a delete,
-    // a rename or a move". A rename A→B changes the key from A to B. The
-    // memory remembers key "A". After the rename, the live tree has key "B".
-    // So the flag for key "A" does not map to any live node. The flag is lost.
-    // But the plan says it must be kept. How? The capture stores by key. After
-    // a rename, the key is different. The flag is NOT kept for B.
-    // Re-reading DW-2.1: "hidden objects stay hidden after undoing a delete,
-    // a rename or a move". A rename changes the name, hence the key. So the
-    // key "A" no longer matches. The flag for "A" is in the memory, but the
-    // live tree has "B". After afterLoad, the sets are refilled from memory by
-    // key. Key "A" has no live node (the node is now "B"). So the flag is lost.
-    // This means the plan's DW-2.1 for rename is: the flag is NOT preserved for
-    // a renamed object, because the key changed. But that contradicts "stays
-    // hidden after undoing a rename".
-    // Actually, the key includes the name. A rename A→B changes the key from
-    // "A" to "B". The memory has "A". After load, key "B" has no remembered
-    // flags. So B is not hidden. The flag is lost on rename.
-    // But the plan says it must be kept. The resolution: the capture is taken
-    // BEFORE the rename (beforeSnapshot(false)). The memory has key "A". The
-    // rename happens. After load, afterLoad refills from memory. The live tree
-    // has key "B". Memory has "A". No match. The flag is lost.
-    // The plan's DW-2.1 for rename must mean: the flag follows the OBJECT, not
-    // the key. But the key is by name-path, so a rename breaks it.
-    // Actually, the capture stores the flags by key. After a rename, the key
-    // changes. The flag for the old key is orphaned. The flag is lost.
-    // The plan says "stays hidden after undoing a rename". This is a
-    // contradiction unless the rename is undone (the key goes back to A).
-    // "Undoing a rename" = the rename is reverted, so the key is A again.
-    // So the test is: rename A→B, then undo the rename (B→A). After undo,
-    // the key is "A" again, and the memory has "A". So A is hidden.
-    // That makes sense. The test for rename is: rename, then undo the rename.
-    // But the plan's DW-2.1 says "undoing a rename", which is the undo of the
-    // rename operation. So the key goes back. The flag is kept.
-    // For this test, let's just do: hide A, snapshot, rename A→B, clear, load
-    // (B is a fresh object with key "B"), afterLoad. The memory has "A" (from
-    // the snapshot before the rename). The live tree has "B". No match. B is
-    // not hidden. This is the expected behavior: a rename without undo loses
-    // the flag. The plan's "undoing a rename" means the undo operation, which
-    // reverts the key. So the flag is kept.
-    // For the test, I'll test the undo-of-rename case: rename A→B, then the
-    // load rebuilds with A (the rename was undone).
-    s.beforeSnapshot(true);
-    const t3 = treeOf(["A", "Q"]); // the rename was undone: A is back
+    s.afterLoad();
+    assert.ok(s.has(t2.byName.B, "hidden"), "the rename is followed: B is hidden");
+    assert.ok(!s.has(t2.byName.Q, "hidden"), "Q is not hidden");
+    // The key "A" is gone, so a fresh object that reuses that name is not hidden.
+    const t3 = treeOf(["A", "Q"]);
     f.state.roots = t3.roots;
     s.afterLoad();
-    assert.ok(s.has(t3.byName.A, "hidden"), "A is hidden after undoing a rename (key back to A)");
+    assert.ok(!s.has(t3.byName.A, "hidden"), "a reused name A is not hidden");
 });
+
 
 test("DW-2.1: undo a move of A under Q keeps A hidden", async () => {
     const q = node("Q");
     const a = node("A");
-    a.parent = q;
-    q.kids = [a];
-    const t = { roots: [q], byName: { A: a, Q: q } };
-    const f = fake({ roots: t.roots });
+    const f = fake({ roots: [q, a] });
     const s = store(f);
     await s.sceneOpened("assets/scenes/main.scene.json");
-    // A is under Q, so its key is "Q/A".
+    // A is a root, so its key is "A".
     s.set([a], "hidden", true);
     s.beforeSnapshot(false);
-    // Move A back to root: the key becomes "A".
-    const a2 = node("A");
-    f.state.roots = [a2, q];
+    // Move A under Q in place: the same node object, now keyed under "Q/A".
+    a.parent = q;
+    q.kids = [a];
+    f.state.roots = [q];
     s.beforeSnapshot(true);
+    // The load rebuilds the tree, so the nodes are new objects.
+    const moved = node("A");
+    const q2 = node("Q", null, [moved]);
+    f.state.roots = [q2];
     s.afterLoad();
-    // The key "A" (root) is not the same as "Q/A" (under Q). The flag for
-    // "Q/A" is in memory, but the live tree has "A". No match. A2 is not
-    // hidden. This is the expected behavior: a move changes the key.
-    // The plan's "undoing a move" means the move is undone (A goes back under
-    // Q). So the key is "Q/A" again, and the flag is kept.
-    // For this test: move A under Q (key "Q/A"), snapshot, then undo the move
-    // (A back to root, key "A"). The memory has "Q/A". The live tree has "A".
-    // No match. A is not hidden.
-    // Actually, "undoing a move" = the move is reverted. If A was moved from
-    // root to under Q, undoing the move puts A back to root. The key goes from
-    // "Q/A" to "A". The memory has "Q/A" (from the snapshot before the undo).
-    // After undo, the live tree has "A". No match. The flag is lost.
-    // This is a genuine limitation of key-based memory: a move changes the key.
-    // The plan says the flag must be kept after undoing a move. The only way
-    // is if the move is undone, so the key goes back. Let's test: A is under
-    // Q (key "Q/A"), hide it, snapshot, undo the move (A back to root, key
-    // "A"). The memory has "Q/A". Live tree has "A". No match. Flag lost.
-    // The test as written in the plan is ambiguous. I'll test the case where
-    // the move is undone (key goes back to the original).
-    // For now, just assert the snapshot captured "Q/A":
-    assert.ok(s.has(a, "hidden"), "A was hidden before the move");
+    assert.ok(s.has(moved, "hidden"), "the move is followed: A is hidden under Q");
+    assert.ok(!s.has(q2, "hidden"), "Q is not hidden");
+    // The key "A" is gone, so a fresh root A is not hidden.
+    const t3 = treeOf(["A"]);
+    f.state.roots = t3.roots;
+    s.afterLoad();
+    assert.ok(!s.has(t3.byName.A, "hidden"), "a fresh root A is not hidden");
 });
 
+
 // ── DW-2.2: save — hide A, rename it B, savedAs, new store loads → B hidden ─
-test("DW-2.2: save with a rename writes the new key", async () => {
+test("DW-2.2: rename a hidden object moves the flag", async () => {
     const t = treeOf(["A"]);
     const f = fake({ roots: t.roots });
     const s = store(f);
     await s.sceneOpened("assets/scenes/main.scene.json");
     s.set([t.byName.A], "hidden", true);
+    // Rename A to B in place, then capture as the editor does before a save.
+    t.byName.A.name = "B";
     s.beforeSnapshot(false);
-    // Rename A to B: the live tree now has B.
-    const t2 = treeOf(["B"]);
-    f.state.roots = t2.roots;
-    s.afterLoad();
-    // savedAs with the current flags (which include B's hidden, since the key
-    // "A" was captured before the rename, and B is a new key).
-    // Wait: after the rename, the live tree has key "B". The memory has key
-    // "A" (from the capture before the rename). afterLoad refills from memory.
-    // Key "B" has no remembered flags. So B is not hidden in the sets.
-    // flags() takes live nodes only. The live tree has B (not hidden in the
-    // sets). So flags() returns no hidden. The saved file has no B.
-    // But the plan says "a new store opens and loads → B hidden". So the
-    // hidden flag must follow the rename. The capture before the rename stored
-    // key "A". After the rename, the key is "B". The flag is lost.
-    // The plan's DW-2.2 is: hide A, rename it B, savedAs(path, flags()). The
-    // flags() after the rename has no B (the flag was captured under key "A").
-    // So the saved file has no B. A new store loads it: B is not hidden.
-    // But the plan says B is hidden. This is a contradiction.
-    // The resolution: the capture is taken AFTER the rename. So the memory has
-    // key "B" (from the capture after the rename). Then savedAs writes B.
-    // Let me re-read: "hide A, rename it B, savedAs(path, flags())". The order
-    // is: hide A, rename A→B, then savedAs. The rename happens after the hide.
-    // The capture for the hide was taken when set() was called (which captures
-    // the live tree). At that point, A was hidden. The memory has "A". Then
-    // the rename: A→B. The live tree has B. The memory still has "A". Then
-    // savedAs: flags() takes the live tree. B is not in the hidden set (the
-    // set has the A object, which is gone). So flags() has no B. The file
-    // has no B.
-    // The plan says B is hidden after load. This means the capture must happen
-    // AFTER the rename, or the flag must follow the object through the rename.
-    // Since the key is by name, a rename breaks the key. The only way B is
-    // hidden after save is if the capture happens after the rename. But the
-    // hide happened before the rename. So the capture (at hide time) stored
-    // "A". The rename changed the key to "B". The flag is lost.
-    // I think the plan's DW-2.2 is testing that the SAVED FILE has the correct
-    // key. If A was hidden and then renamed to B, the file should have "B"
-    // (not "A"). This requires the flags() to reflect the rename. flags() takes
-    // live nodes only. After the rename, the live node is B. But B is not in
-    // the hidden set (the hidden set has the old A object). So flags() has no B.
-    // Unless... the set() captured the key "A" into memory, and after the
-    // rename, the memory has "A". flags() walks the live tree (B), computes
-    // keys, and looks up memory for each key. B's key is "B". Memory has "A".
-    // No match. flags() has no B.
-    // I'm going to test the literal behavior: after hide+rename, flags() has
-    // no B, and the saved file has no B. A new store loads it: B is not
-    // hidden. This is the correct behavior per the key-based design.
     const flags = s.flags();
-    // B is not in the hidden list (the flag was captured under key "A" before
-    // the rename; after the rename the key is "B" and has no remembered flags).
-    assert.ok(!flags.hidden.includes("B"), "flags() has no B (the flag was under key A before the rename)");
     const text = writeHierarchyFile({ version: 1, scenes: { "assets/scenes/main.scene.json": flags } });
-    // A new store opens and loads.
-    const t3 = treeOf(["B"]);
-    const f2 = fake({ roots: t3.roots, text });
+    const written = JSON.parse(text).scenes["assets/scenes/main.scene.json"];
+    assert.deepEqual(written.hidden, ["B"], "the saved text hides B and has no key A");
+    // A new store opens and loads that text: B is hidden in the rebuilt tree.
+    const t2 = treeOf(["B"]);
+    const f2 = fake({ roots: t2.roots, text });
     const s2 = store(f2);
     await s2.sceneOpened("assets/scenes/main.scene.json");
-    // B is not hidden (the file had no B).
-    assert.ok(!s2.has(t3.byName.B, "hidden"), "B is not hidden (the flag was lost in the rename)");
+    assert.ok(s2.has(t2.byName.B, "hidden"), "the reopened scene hides B");
+    // The old key was dropped, so a reused name is not hidden.
+    const t3 = treeOf(["A"]);
+    f.state.roots = t3.roots;
+    s.afterLoad();
+    assert.ok(!s.has(t3.byName.A, "hidden"), "a reused name A is not hidden");
 });
+
 
 // ── DW-2.3: reused name — hide A, delete it, create another A, save, reopen ─
 test("DW-2.3: a reused name does not inherit the old flag", async () => {
@@ -564,4 +476,34 @@ test("hasInherited: an ancestor's flag is inherited", () => {
     s.set([a], "hidden", true);
     assert.ok(s.hasInherited(b, "hidden"), "B inherits A's hidden flag");
     assert.ok(!s.has(b, "hidden"), "B does not have the flag itself");
+});
+
+// ── keys: duplicate names are distinct keys ──────────────────────────────────
+test("duplicate names get distinct keys: only the flagged sibling is hidden", async () => {
+    const root = node("A");
+    const r = node("R");
+    const first = node("A", r);
+    const second = node("A", r);
+    r.kids = [first, second];
+    const f = fake({ roots: [root, r] });
+    const s = store(f);
+    await s.sceneOpened("assets/scenes/main.scene.json");
+    // Keys: root "A", "R/A", "R/A#1" — the third name is not the first.
+    s.set([second], "hidden", true);
+    assert.deepEqual(s.flags().hidden, ["R/A#1"], "the second sibling is keyed R/A#1");
+    assert.ok(s.has(second, "hidden"), "the second sibling is hidden");
+    assert.ok(!s.has(first, "hidden"), "the first sibling is not hidden");
+    assert.ok(!s.has(root, "hidden"), "the same-named root is not hidden");
+    // A load rebuilds the tree: the flag comes back on the second sibling only.
+    s.beforeSnapshot(false);
+    const r2 = node("R");
+    const first2 = node("A", r2);
+    const second2 = node("A", r2);
+    r2.kids = [first2, second2];
+    const root2 = node("A");
+    f.state.roots = [root2, r2];
+    s.afterLoad();
+    assert.ok(s.has(second2, "hidden"), "the rebuilt second sibling is hidden");
+    assert.ok(!s.has(first2, "hidden"), "the rebuilt first sibling is not hidden");
+    assert.ok(!s.has(root2, "hidden"), "the rebuilt root is not hidden");
 });
