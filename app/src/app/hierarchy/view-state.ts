@@ -538,25 +538,17 @@ export class ViewStore<T> {
         this._prevKeys = null;
     }
 
-    // Compute the current live tree as node → { key, parentKey }, walking an
-    // explicit stack; a root's parent key is "".
+    // Compute the current live tree as node → { key, parentKey }. The keys come
+    // from {@link keysOf} over the whole tree — one key rule for the store, the
+    // file and the tests — and a parent key is the key up to its last `/`
+    // (segments escape `/` as `%2F`, so a raw `/` is always the separator).
     private _computeKeys(): Map<T, { key: string; parentKey: string }> {
         const ports = this._ports;
+        const keys = keysOf(ports.roots(), ports.name, ports.children);
         const out = new Map<T, { key: string; parentKey: string }>();
-        for (const root of ports.roots()) {
-            out.set(root, { key: keysOf([root], ports.name, ports.children).get(root)!, parentKey: '' });
-        }
-        const stack: T[] = [...ports.roots()];
-        while (stack.length > 0) {
-            const node = stack.pop()!;
-            const parentKey = out.get(node)!.parentKey;
-            for (const kid of ports.children(node)) {
-                const key = parentKey === ''
-                    ? keysOf([kid], ports.name, ports.children).get(kid)!
-                    : parentKey + '/' + segmentOf(ports.name(kid));
-                out.set(kid, { key, parentKey });
-                stack.push(kid);
-            }
+        for (const [node, key] of keys) {
+            const slash = key.lastIndexOf('/');
+            out.set(node, { key, parentKey: slash < 0 ? '' : key.slice(0, slash) });
         }
         return out;
     }
