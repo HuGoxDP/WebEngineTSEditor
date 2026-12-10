@@ -104,13 +104,19 @@ export class ViewMemory {
     private _flags = new Map<string, Set<ViewFlag>>();
 
     /**
-     * For every key in `live`, set its flags, or delete the entry when the set
-     * is empty. Keys not in `live` are kept.
+     * For every key in `live`, set its flags. A key whose set is empty is
+     * forgotten only when the caller marks it in `forget` (its node was flagged
+     * earlier and now carries nothing); otherwise the empty set leaves the
+     * entry alone, so a reused name cannot erase a remembered flag (binding
+     * note #1). Keys not in `live` are kept.
      */
-    capture(live: ReadonlyMap<string, ReadonlySet<ViewFlag>>): void {
+    capture(
+        live: ReadonlyMap<string, ReadonlySet<ViewFlag>>,
+        forget: ReadonlySet<string> = new Set(),
+    ): void {
         for (const [key, set] of live) {
-            if (set.size === 0) this._flags.delete(key);
-            else this._flags.set(key, new Set(set));
+            if (set.size > 0) this._flags.set(key, new Set(set));
+            else if (forget.has(key)) this._flags.delete(key);
         }
     }
 
@@ -145,20 +151,21 @@ export class ViewMemory {
         return this._flags.size === 0;
     }
 
+    /** Every remembered key, in insertion order. */
+    keys(): IterableIterator<string> {
+        return this._flags.keys();
+    }
+
     /**
-     * Moves the remembered flags from one key to another: the source key is
-     * deleted and the destination key is set to `flags` (its existing flags
-     * already folded in by the caller). The memory is keyed by name-path, so a
-     * rename — the object the memory remembers by key — must shift its entry.
+     * Sets the remembered flags for a key; an empty set forgets the key. The
+     * memory is keyed by name-path, so a rename records the flags under the new
+     * key and keeps the old one: undoing the rename must still find them.
      */
-    move(from: string, to: string, flags: ReadonlySet<ViewFlag>): void {
-        this._flags.delete(from);
-        if (flags.size === 0) return;
-        const set = this._flags.get(to);
-        if (set === undefined) {
-            this._flags.set(to, new Set(flags));
+    remember(key: string, flags: ReadonlySet<ViewFlag>): void {
+        if (flags.size === 0) {
+            this._flags.delete(key);
         } else {
-            for (const f of flags) set.add(f);
+            this._flags.set(key, new Set(flags));
         }
     }
 }
@@ -316,6 +323,13 @@ export class ViewStore<T> {
     private _prevKeys: Map<T, { key: string; parentKey: string }> | null = null;
     // The current live tree, in the same shape.
     private _curKeys: Map<T, { key: string; parentKey: string }> = new Map();
+    // Nodes that sat in a live set at some point: only they may have their
+    // remembered flags forgotten when they no longer carry one.
+    private readonly _wasFlagged = new WeakSet<object>();
+    // Every key a live node carried in this scene. A remembered key that was
+    // never live here came from the file at open: another content version may
+    // hold that object, so a save keeps the entry.
+    private readonly _everLive = new Set<string>();
     private _path: string | null = null;
     private _captureOff = false;
     private _openToken = 0;
@@ -356,8 +370,11 @@ export class ViewStore<T> {
         let changed = false;
         for (const node of nodes) {
             const has = set.has(node);
-            if (on && !has) { set.add(node); changed = true; }
-            else if (!on && has) { set.delete(node); changed = true; }
+            if (on && !has) {
+                set.add(node);
+                this._wasFlagged.add(node as object);
+                changed = true;
+            } else if (!on && has) { set.delete(node); changed = true; }
         }
         if (!changed) return;
         this._ports.changed();
@@ -480,15 +497,31 @@ export class ViewStore<T> {
         this._memory.clear();
         this._prevKeys = null;
         this._curKeys = new Map();
+        this._everLive.clear();
     }
 
-    // The live tree's flags as a SceneFlags, over live nodes only, lists sorted.
+    // The live tree's flags for the open scene, over live nodes only, lists
+    // sorted. A remembered key that no live node carries and that was never
+    // live here is kept too: it came from the scene file at open, so a save
+    // must not drop state this content version cannot see (DW-4.4b).
     private _flags(): SceneFlags {
         this._refreshLive();
+        // A rename since the last refresh is followed, so the key the tree
+        // carries now — not the orphaned old one — is what the file records.
+        this._followRenames();
         const out = emptyFlags();
         const live = this._liveFlags();
         for (const [key, set] of live) {
             for (const flag of set) out[flag].push(key);
+        }
+        // A key whose object was live in this scene and is now destroyed or
+        // renamed away is left out: the live keys (or their absence) are the
+        // truth. Only keys never live here survive as remembered state.
+        const liveKeys = new Set<string>();
+        for (const record of this._curKeys.values()) liveKeys.add(record.key);
+        for (const key of this._memory.keys()) {
+            if (liveKeys.has(key) || this._everLive.has(key)) continue;
+            for (const flag of this._memory.flagsOf(key)) out[flag].push(key);
         }
         for (const flag of VIEW_FLAGS) out[flag].sort();
         return out;
@@ -513,6 +546,7 @@ export class ViewStore<T> {
         const computed = this._computeKeys();
         this._prevKeys = this._curKeys.size > 0 ? this._curKeys : this._prevKeys;
         this._curKeys = computed;
+        for (const record of computed.values()) this._everLive.add(record.key);
     }
 
     // Follow a rename: an object the memory still knows by its *old* key that
@@ -529,11 +563,11 @@ export class ViewStore<T> {
             if (now.key === old.key) continue;     // no rename
             const remembered = this._memory.flagsOf(old.key);
             if (remembered.size === 0) continue;
-            // Move the old key's remembered flags onto the new key.
-            const moved = new Set(remembered);
-            const existing = this._memory.flagsOf(now.key);
-            for (const f of existing) moved.add(f);
-            this._memory.move(old.key, now.key, moved);
+            // Record the old key's remembered flags under the new key too. The
+            // old key stays: undoing the rename must find the flags again.
+            const merged = new Set(remembered);
+            for (const f of this._memory.flagsOf(now.key)) merged.add(f);
+            this._memory.remember(now.key, merged);
         }
         this._prevKeys = null;
     }
@@ -562,7 +596,22 @@ export class ViewStore<T> {
         if (!this._hasAnyLive() && this._memory.isEmpty()) return;
         this._refreshLive();
         this._followRenames();
-        this._memory.capture(this._liveFlags());
+        this._memory.capture(this._capturable());
+    }
+
+    // The map a capture hands to the memory: the live keys with their flags,
+    // minus a live key that carries nothing and whose node never sat in a set.
+    // Such a key belongs to a reused name; it must not erase a flag remembered
+    // for the deleted object of that name.
+    private _capturable(): Map<string, Set<ViewFlag>> {
+        const live = this._liveFlags();
+        for (const [node, record] of this._curKeys) {
+            const set = live.get(record.key);
+            if (set === undefined || set.size > 0) continue;
+            if (this._wasFlagged.has(node as object)) continue;
+            live.delete(record.key);
+        }
+        return live;
     }
 
     private _hasAnyLive(): boolean {
@@ -585,6 +634,7 @@ export class ViewStore<T> {
         for (const [node, record] of this._curKeys) {
             const flags = this._memory.flagsOf(record.key);
             if (flags.size === 0) continue;
+            this._wasFlagged.add(node as object);
             for (const flag of flags) this._setOf(flag).add(node);
         }
     }

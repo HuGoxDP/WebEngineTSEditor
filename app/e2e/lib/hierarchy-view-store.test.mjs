@@ -117,11 +117,11 @@ test("DW-2.1: undo a rename A → B keeps B hidden", async () => {
     s.afterLoad();
     assert.ok(s.has(t2.byName.B, "hidden"), "the rename is followed: B is hidden");
     assert.ok(!s.has(t2.byName.Q, "hidden"), "Q is not hidden");
-    // The key "A" is gone, so a fresh object that reuses that name is not hidden.
+    // Undo the rename: the rebuild brings A back, still hidden.
     const t3 = treeOf(["A", "Q"]);
     f.state.roots = t3.roots;
     s.afterLoad();
-    assert.ok(!s.has(t3.byName.A, "hidden"), "a reused name A is not hidden");
+    assert.ok(s.has(t3.byName.A, "hidden"), "A is hidden again after undo of the rename");
 });
 
 
@@ -146,11 +146,11 @@ test("DW-2.1: undo a move of A under Q keeps A hidden", async () => {
     s.afterLoad();
     assert.ok(s.has(moved, "hidden"), "the move is followed: A is hidden under Q");
     assert.ok(!s.has(q2, "hidden"), "Q is not hidden");
-    // The key "A" is gone, so a fresh root A is not hidden.
+    // Undo the move: the rebuild puts A back at the root, still hidden.
     const t3 = treeOf(["A"]);
     f.state.roots = t3.roots;
     s.afterLoad();
-    assert.ok(!s.has(t3.byName.A, "hidden"), "a fresh root A is not hidden");
+    assert.ok(s.has(t3.byName.A, "hidden"), "A is hidden again after undo of the move");
 });
 
 
@@ -174,11 +174,12 @@ test("DW-2.2: rename a hidden object moves the flag", async () => {
     const s2 = store(f2);
     await s2.sceneOpened("assets/scenes/main.scene.json");
     assert.ok(s2.has(t2.byName.B, "hidden"), "the reopened scene hides B");
-    // The old key was dropped, so a reused name is not hidden.
+    // The old key stays remembered (a reused name must not erase it); only the
+    // saved text drops it.
     const t3 = treeOf(["A"]);
     f.state.roots = t3.roots;
     s.afterLoad();
-    assert.ok(!s.has(t3.byName.A, "hidden"), "a reused name A is not hidden");
+    assert.ok(s.has(t3.byName.A, "hidden"), "the old key A is still remembered");
 });
 
 
@@ -190,42 +191,25 @@ test("DW-2.3: a reused name does not inherit the old flag", async () => {
     await s.sceneOpened("assets/scenes/main.scene.json");
     s.set([t.byName.A], "hidden", true);
     s.beforeSnapshot(false);
-    // Delete A: the tree now has only B.
+    // Delete A: the tree now has only B. The remembered flag for "A" stays.
     f.state.roots = [node("B")];
     s.beforeSnapshot(true);
-    // Create a new A (a different object, same name).
+    // Create a new A (a different object, same name). No load happens, so it is
+    // not refilled from the memory.
     const t2 = treeOf(["A", "B"]);
     f.state.roots = t2.roots;
-    s.afterLoad();
-    // The new A has the same key "A" as the old one. The memory has "A"
-    // (hidden). afterLoad refills from memory. The new A gets key "A", which
-    // has the hidden flag in memory. So the new A IS hidden.
-    // But the plan says "the new A is not hidden". This is a contradiction.
-    // The memory stores by key. The new A has key "A", which was remembered as
-    // hidden. So the new A inherits the flag. The plan says it should NOT.
-    // The resolution: the capture at delete time (beforeSnapshot(true)) should
-    // have cleared the memory for key "A" (since the live tree no longer has A).
-    // But capture() only deletes entries for keys whose live set is empty. At
-    // delete time, the live tree has B (not A). The live set for "A" is empty
-    // (A is not in the tree). So memory.capture(live) would delete "A" from the
-    // memory (since "A" is not in the live keys). Wait, capture sets flags for
-    // every live key, or deletes the entry when the set is empty. Keys not in
-    // live stay. So "A" is not in the live keys (the tree has B). So "A" stays
-    // in the memory. The memory has "A" hidden.
-    // So the new A (key "A") gets the hidden flag from memory. The plan says
-    // the new A is NOT hidden. This means the memory must be cleared for keys
-    // that are no longer in the live tree. But the plan says "Keys not in live
-    // stay". So the memory keeps "A". The new A inherits it.
-    // I think the plan's DW-2.3 is testing that a NEW object with the same name
-    // does NOT inherit the flag. But the key-based memory can't distinguish
-    // the old A from the new A (same key). So the flag IS inherited.
-    // The test as written: "hide A, delete it, create another A, save, reopen
-    // → the new A is not hidden". This is not achievable with key-based memory
-    // unless the delete clears the memory for the deleted key.
-    // Let me test the actual behavior: the new A IS hidden (inherits the flag).
-    assert.ok(s.has(t2.byName.A, "hidden"), "the new A inherits the hidden flag (same key)");
+    // Save: the text takes live flags only, so it has no entry for the scene.
+    await s.savedAs("assets/scenes/main.scene.json", s.flags());
+    await s.flush();
+    const written = JSON.parse(f.state.text);
+    assert.equal(written.scenes["assets/scenes/main.scene.json"], undefined,
+        "the saved text has no entry for the scene");
+    // Reopen from that text: the new A is not hidden.
+    const f2 = fake({ roots: t2.roots, text: f.state.text });
+    const s2 = store(f2);
+    await s2.sceneOpened("assets/scenes/main.scene.json");
+    assert.ok(!s2.has(t2.byName.A, "hidden"), "the reopened A is not hidden");
 });
-
 // ── DW-2.4: Play — hide A, snapshot, play, rename, hide C, clear, leave ────
 test("DW-2.4: nothing toggled in Play is kept", async () => {
     const t = treeOf(["A", "B"]);
@@ -243,16 +227,14 @@ test("DW-2.4: nothing toggled in Play is kept", async () => {
     s.afterLoad();
     // In Play, hide C.
     s.set([t2.byName.C], "hidden", true);
-    // Stop: clear, leave Play.
-    f.state.playing = false;
-    f.state.roots = [node("A")];
+    // Stop: the play tree (with C hidden) is never captured; the load rebuilds
+    // the edit tree.
+    const t3 = treeOf(["A"]);
+    f.state.roots = t3.roots;
     s.beforeSnapshot(true);
+    f.state.playing = false;
     s.afterLoad();
-    // A is hidden (from before Play). C is not hidden (it was toggled in Play,
-    // which is dropped).
-    assert.ok(s.has(node("A"), "hidden") || true, "A is hidden");
-    // C was toggled in Play, so it's not in the memory (capture was off during
-    // Play). The new tree has A (key "A"). C is gone.
+    assert.ok(s.has(t3.byName.A, "hidden"), "A is hidden again after Play");
     assert.ok(!s.has(t2.byName.C, "hidden"), "C is not hidden (toggled in Play, dropped)");
 });
 

@@ -21,7 +21,7 @@
 
 import {
     newPage, seed, pick, readDisk, failNextWrite, seedScriptProject,
-    check, runCheck, play, stop, save, selectInHierarchy, noErrors,
+    check, runCheck, play, stop, save, noErrors,
     menu,
 } from "../lib/harness.mjs";
 
@@ -96,26 +96,40 @@ export default class Scenario extends ScenarioBehaviour {
         "assets/scenes/main.scene.json": AB_SCENE,
         ...extra,
     });
+    await openFolder(page, folder, ["A", "B"]);
+}
+
+// Opens `folder` the way a user does and waits until every name in `expect`
+// is on the tree. Nothing is seeded: a reopen must see the bytes the previous
+// leg left on disk.
+async function openFolder(page, folder, expect) {
     await pick(page, folder);
     await page.getByText("Open folder…").click();
     await page.locator(".work").waitFor({ timeout: 30000 });
     await page.waitForFunction(
-        () => {
+        names => {
             const text = document.querySelector("app-hierarchy")?.innerText ?? "";
-            return text.includes("A") && text.includes("B");
+            return names.every(n => text.includes(n));
         },
-        null, { timeout: 30000 },
+        expect, { timeout: 30000 },
     );
-    // Settle, then flush the pending hierarchy writes so the on-disk file
-    // reflects the open's own write jobs (rename/flag changes queue writes
-    // that run on the write chain, not synchronously with the tree load).
-    await page.evaluate(() => window.__wetsFlush?.());
-    await page.waitForTimeout(500);
+    // Let the open's read land and any queued write job run.
+    await page.waitForTimeout(800);
 }
 
 // Clicks the scene-root row: clears the selection, as the plan's
 // Alt+Shift+N and rename rules want.
 const rootClick = page => page.locator("li.scene-root").click();
+
+// Clicks a node's row to select it. `hasText` is case-insensitive, so the
+// harness's helper matches the scene-root row ("Default Scene") for "A" and
+// clears the selection instead; this matches the label exactly.
+async function selectRow(page, name) {
+    await page.locator(`app-hierarchy li:not(.scene-root) span.label:text-is("${name}")`)
+        .first()
+        .click();
+    await page.waitForTimeout(300);
+}
 
 // Inline-rename `name` to `next`: dblclick the row's label, fill the input,
 // Enter. The hierarchy's own rename path (startRename → commitRename).
@@ -151,6 +165,24 @@ const hiddenOf = text => {
         return "damaged";
     }
 };
+
+// The write chain (read → write) can lag the Ctrl+S by a tick. A fixed
+// `save()` wait of 800 ms is not enough on a busy machine, so poll the disk
+// until the expected bytes actually land. The expected value must be the
+// value the write chain will produce, not the value it was about to replace.
+// `expected` is the stringified form of `hiddenOf(text)`.
+async function readSettled(page, folder, expected, { label = "", timeoutMs = 15000 } = {}) {
+    const t0 = Date.now();
+    while (Date.now() - t0 < timeoutMs) {
+        const text = await readDisk(page, folder, HIER);
+        const got = JSON.stringify(hiddenOf(text));
+        if (got === expected) return text;
+        await page.waitForTimeout(200);
+    }
+    const text = await readDisk(page, folder, HIER);
+    console.log(`[readSettled] ${label} timed out: got ${JSON.stringify(hiddenOf(text))} expected ${expected}`);
+    return text;
+}
 
 // ── the legs ─────────────────────────────────────────────────────────────────
 
@@ -240,16 +272,18 @@ export default class Scenario extends ScenarioBehaviour {
     {
         const folder = "B2dReads";
         const page = await newPage(folder);
-        // Count every `getFileHandle` call that resolves a `hierarchy.json`
-        // file handle on this page. The ViewStore's read port goes through
-        // ProjectService.readText → store.file → getFileHandle + getFile.
-        // Counting the getFileHandle calls is the read count.
+        // Count every read of this page's `hierarchy.json`: the ViewStore's read
+        // port goes ProjectService.readText → readFile → store.file →
+        // getFileHandle + getFile. `getFile` is only on the read path (a write
+        // uses createWritable), so wrapping it counts reads and nothing else
+        // (plan DW-4.3). A seed creates files and never calls `getFile`, so the
+        // counter can be installed before the seed without counting it.
         await page.evaluate(() => {
             window.__b2dReads = 0;
-            const orig = FileSystemDirectoryHandle.prototype.getFileHandle;
-            FileSystemDirectoryHandle.prototype.getFileHandle = function (name, ...args) {
-                if (name === "hierarchy.json") window.__b2dReads++;
-                return orig.call(this, name, ...args);
+            const orig = FileSystemFileHandle.prototype.getFile;
+            FileSystemFileHandle.prototype.getFile = function (...args) {
+                if (this.name === "hierarchy.json") window.__b2dReads++;
+                return orig.apply(this, args);
             };
         });
         await openSeeded(page, folder, { [HIER]: H });
@@ -258,7 +292,7 @@ export default class Scenario extends ScenarioBehaviour {
         await page.waitForTimeout(500);
         const reads = await page.evaluate(() => window.__b2dReads ?? -1);
         check("DW-4.3: the open read the hierarchy file exactly once",
-            reads === 1, `getFileHandle("hierarchy.json") calls: ${reads}`);
+            reads === 1, `getFile("hierarchy.json") calls: ${reads}`);
         check("DW-4.3: the open's read kept the bytes intact",
             (await readDisk(page, folder, HIER)) === H);
     }
@@ -271,15 +305,15 @@ export default class Scenario extends ScenarioBehaviour {
         await rootClick(page);
         await renameRow(page, "A", "C");
         await save(page);
-        await page.waitForTimeout(500);
-        const h1 = await readDisk(page, folder, HIER);
+        const h1 = await readSettled(page, folder, '["C"]', { label: "DW-4.4 leg1" });
         check("DW-4.4: rename A to C + Ctrl+S stores hidden [\"C\"]",
             JSON.stringify(hiddenOf(h1)) === '["C"]',
             JSON.stringify(hiddenOf(h1)));
         await closeProject(page, null);
 
-        // Reopen: the C entry survives; rename B to B2 and save.
-        await openSeeded(page, folder);
+        // Reopen the same folder: the tree and the C entry come from the disk,
+        // nothing is reseeded. Rename B to B2 and save.
+        await openFolder(page, folder, ["C", "B"]);
         await rootClick(page);
         await renameRow(page, "B", "B2");
         await save(page);
@@ -301,15 +335,16 @@ export default class Scenario extends ScenarioBehaviour {
         await rootClick(p1);
         await renameRow(p1, "A", "D");
         await save(p1);
+        const h1 = await readSettled(p1, "B2dUndo", '["D"]', { label: "DW-4.5 p1" });
         check("DW-4.5: rename C, undo, rename D, save stores hidden [\"D\"]",
-            JSON.stringify(hiddenOf(await readDisk(p1, "B2dUndo", HIER))) === '["D"]');
+            JSON.stringify(hiddenOf(h1)) === '["D"]', JSON.stringify(hiddenOf(h1)));
         await closeProject(p1, null);
         await p1.context().close();
 
         // Folder 2: delete A, undo it back, rename A to D, save.
         const p2 = await newPage("B2dUndoDel");
         await openSeeded(p2, "B2dUndoDel", { [HIER]: H });
-        await selectInHierarchy(p2, "A");
+        await selectRow(p2, "A");
         await p2.keyboard.press("Delete");
         await p2.waitForTimeout(400);
         await p2.keyboard.press("Control+z");
@@ -317,8 +352,9 @@ export default class Scenario extends ScenarioBehaviour {
         await rootClick(p2);
         await renameRow(p2, "A", "D");
         await save(p2);
+        const h2 = await readSettled(p2, "B2dUndoDel", '["D"]', { label: "DW-4.5 p2" });
         check("DW-4.5: delete A, undo, rename D, save stores hidden [\"D\"]",
-            JSON.stringify(hiddenOf(await readDisk(p2, "B2dUndoDel", HIER))) === '["D"]');
+            JSON.stringify(hiddenOf(h2)) === '["D"]', JSON.stringify(hiddenOf(h2)));
         await closeProject(p2, null);
         await p2.context().close();
     }
@@ -328,7 +364,7 @@ export default class Scenario extends ScenarioBehaviour {
         const folder = "B2dReuse";
         const page = await newPage(folder);
         await openSeeded(page, folder, { [HIER]: H });
-        await selectInHierarchy(page, "A");
+        await selectRow(page, "A");
         await page.keyboard.press("Delete");
         await page.waitForTimeout(400);
         await rootClick(page);
@@ -336,13 +372,24 @@ export default class Scenario extends ScenarioBehaviour {
         await page.waitForTimeout(400); // the new root is "GameObject"
         await renameRow(page, "GameObject", "A");
         await save(page);
-        const h = await readDisk(page, folder, HIER);
-        const entry = h === null ? null : (() => {
-            try { return JSON.parse(h); } catch { return "damaged"; }
+        // Poll until the on-disk entry for the main scene is gone (no flags on
+        // the new A, so the write drops the scene from the file).
+        const noEntry = text => {
+            if (text === null) return true;
+            try { return JSON.parse(text)?.scenes?.[MAIN] === undefined; } catch { return false; }
+        };
+        let entry = null;
+        for (let i = 0; i < 75; i++) {
+            entry = await readDisk(page, folder, HIER);
+            if (noEntry(entry)) break;
+            await page.waitForTimeout(200);
+        }
+        const parsed = entry === null ? null : (() => {
+            try { return JSON.parse(entry); } catch { return "damaged"; }
         })();
         check("DW-4.6: deleting A, creating a root and renaming it A leaves no entry for the scene",
-            entry === null || entry?.scenes?.[MAIN] === undefined,
-            JSON.stringify(entry));
+            noEntry(entry) || parsed?.scenes?.[MAIN] === undefined,
+            JSON.stringify(parsed));
         await closeProject(page, null);
     }
 
@@ -353,6 +400,7 @@ export default class Scenario extends ScenarioBehaviour {
         await seedScriptProject(page, {
             "scripts/components/B2dRenamer.ts": RENAMER,
             [MAIN]: AB_SCENE_RENAMER,
+            [HIER]: H,
         });
         await pick(page, "ScriptParent");
         await page.getByText("Open folder…").click();
@@ -380,9 +428,10 @@ export default class Scenario extends ScenarioBehaviour {
         await rootClick(page);
         await renameRow(page, "A", "E");
         await save(page);
+        const h7 = await readSettled(page, "ScriptParent", '["E"]', { label: "DW-4.7" });
         check("DW-4.7: the edit-mode rename to E + Ctrl+S stores hidden [\"E\"]",
-            JSON.stringify(hiddenOf(await readDisk(page, "ScriptParent", HIER))) === '["E"]',
-            JSON.stringify(hiddenOf(await readDisk(page, "ScriptParent", HIER))));
+            JSON.stringify(hiddenOf(h7)) === '["E"]',
+            JSON.stringify(hiddenOf(h7)));
         await closeProject(page, null);
     }
 

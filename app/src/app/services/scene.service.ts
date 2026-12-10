@@ -96,12 +96,14 @@ export class SceneService {
         } catch (err) {
             console.error('[SceneService] loadFromJSON: deserialize failed', err);
         }
+        // The tree signal must carry the new contents before the load listeners
+        // run: the hierarchy state resolves its remembered keys on that tree.
+        this._refresh();
         if (deserialized) {
             for (const cb of this.afterLoad) {
                 try { cb(); } catch (err) { console.error('[SceneService] afterLoad', err); }
             }
         }
-        this._refresh();
     }
 
     private _refresh(): void {

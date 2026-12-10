@@ -88,15 +88,19 @@ test("DW-1.2: capture, drop the object, capture → flagsOf still answers", () =
     assert.deepEqual([...mem.flagsOf("A")], ["hidden"]);
 });
 
-test("DW-1.2: an unflagged object under a remembered key, capture → no flags", () => {
+test("DW-1.2: an unflagged object under a remembered key, capture keeps the flag", () => {
     const mem = new ViewMemory();
     mem.load({ collapsed: ["A"], hidden: ["A"], locked: ["A"] });
     assert.deepEqual([...mem.flagsOf("A")], ["collapsed", "hidden", "locked"]);
-    // A different object now holds key "A" with no flags of its own; capturing
-    // it with an empty set deletes the entry — the remembered flag is dropped.
+    // A different object now holds key "A" and never carried a flag: the
+    // amendment's rule keeps the remembered flag (a reused name must not erase
+    // it). Only a key the caller marks as forgettable is deleted.
     const live = new Map([["A", new Set()]]);
-    mem.capture(live);
-    assert.deepEqual([...mem.flagsOf("A")], []);
+    mem.capture(live, new Set());
+    assert.deepEqual([...mem.flagsOf("A")], ["collapsed", "hidden", "locked"],
+        "a reused name does not erase the remembered flag");
+    mem.capture(live, new Set(["A"]));
+    assert.deepEqual([...mem.flagsOf("A")], [], "a forgettable key is dropped");
 });
 
 // ── DW-1.3: write → read is the identity; a second write gives equal bytes ──
