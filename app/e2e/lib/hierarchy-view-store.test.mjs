@@ -5,6 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+    ViewMemory,
     ViewStore,
     readHierarchyFile,
     writeHierarchyFile,
@@ -335,25 +336,69 @@ test("DW-2.8: a project switch between read and write drops the write", async ()
 });
 
 // ── DW-2.9: order — two opens in the wrong order ───────────────────────────
-test("DW-2.9: the later open wins", async () => {
-    const t = treeOf(["A"]);
-    // Two opens: the first is slow, the second is fast.
+// The plan's claim: two opens in the wrong order → the later call wins (the
+// stale answer is dropped), and a savedAs issued before the read answered keeps
+// the loaded flags instead of overwriting them with an empty set.
+test("DW-2.9: the later open wins and the stale answer is dropped", async () => {
+    const main = "assets/scenes/main.scene.json";
+    const t = treeOf(["A", "X"]);
+    const fileWith = list => writeHierarchyFile({
+        version: 1, scenes: { [main]: { collapsed: [], hidden: list, locked: [] } },
+    });
+    let reads = 0;
     let resolveFirst;
     const f = fake({
         roots: t.roots,
-        onRead: () => new Promise((r) => { resolveFirst = r; }),
+        onRead: () => {
+            reads++;
+            // The first open is slow and carries ["X"]; the second is fast and
+            // carries ["A"].
+            if (reads === 1) return new Promise((r) => { resolveFirst = r; });
+            return fileWith(["A"]);
+        },
     });
     const s = store(f);
-    const p1 = s.sceneOpened("assets/scenes/main.scene.json");
-    // The second open supersedes the first.
-    const p2 = s.sceneOpened(null);
+    const p1 = s.sceneOpened(main);   // slow: carries X
+    const p2 = s.sceneOpened(main);   // fast: carries A, supersedes the first
     await p2;
-    // The first open's read now resolves, but its token is stale.
-    resolveFirst(null);
+    assert.deepEqual(s.flags().hidden, ["A"], "the later open's flags are applied");
+    // The first open's read resolves late, with a file carrying ["X"]. Its token
+    // is stale, so the answer must be dropped: X never becomes hidden.
+    resolveFirst(fileWith(["X"]));
     await p1;
-    // The store's path is null (the second open).
-    // (The first open's result was dropped.)
-    assert.ok(true, "the later open wins (no exception)");
+    assert.deepEqual(s.flags().hidden, ["A"], "the stale answer was dropped, not applied");
+});
+
+test("DW-2.9: a save issued before the open answered keeps the loaded flags", async () => {
+    const main = "assets/scenes/main.scene.json";
+    const t = treeOf(["A", "B"]);
+    const text = writeHierarchyFile({
+        version: 1, scenes: { [main]: { collapsed: [], hidden: ["A"], locked: [] } },
+    });
+    let reads = 0;
+    let resolveRead;
+    const f = fake({
+        roots: t.roots,
+        onRead: (state) => {
+            reads++;
+            // The open's read is slow; every later read (the save job's) is fast.
+            if (reads === 1) return new Promise((r) => { resolveRead = r; });
+            return state.text;
+        },
+    });
+    const s = store(f);
+    const open = s.sceneOpened(main);
+    // The read is still pending, so the flags stand empty. Save them anyway: the
+    // job must fold in the flags the open brings, not overwrite them with {}.
+    const saved = s.savedAs(main, s.flags());
+    // The open's read answers now: the file hides A.
+    resolveRead(text);
+    await open;
+    await saved;
+    await s.flush();
+    const written = JSON.parse(f.state.text).scenes[main];
+    assert.deepEqual(written.hidden, ["A"], "the loaded flag was kept, not overwritten");
+    assert.deepEqual(s.flags().hidden, ["A"], "the store now holds the loaded flags");
 });
 
 // ── DW-2.10: no write when there are no flags and no file ─────────────────
@@ -488,4 +533,136 @@ test("duplicate names get distinct keys: only the flagged sibling is hidden", as
     assert.ok(s.has(second2, "hidden"), "the rebuilt second sibling is hidden");
     assert.ok(!s.has(first2, "hidden"), "the rebuilt first sibling is not hidden");
     assert.ok(!s.has(root2, "hidden"), "the rebuilt root is not hidden");
+});
+
+// ── Plan #1 (second review 2026-11-30): capture forgets a memory entry only
+// for a key whose node was flagged in a live set before the load. A flag
+// turned off and then reloaded is not re-applied; a reused name keeps a
+// remembered flag for another object; a removed node's entry is dropped. ─────
+
+// (a) hide A, unhide A, then a rebuild → A is visible again and the memory no
+// longer holds it. Before the fix, the next rebuild re-applied hidden to A.
+test("Plan #1 (a): unflagged node is not re-applied on the next rebuild", async () => {
+    const t = treeOf(["A", "B"]);
+    const f = fake({ roots: t.roots });
+    const s = store(f);
+    await s.sceneOpened("assets/scenes/main.scene.json");
+    s.set([t.byName.A], "hidden", true);
+    // A is hidden: the file now records it.
+    assert.deepEqual(s.flags().hidden, ["A"]);
+    // Unhide A: the flag is off for this node.
+    s.set([t.byName.A], "hidden", false);
+    assert.deepEqual(s.flags().hidden, [], "unhiding A records no hidden key");
+    // Snapshot (beforeSnapshot(true) turns capture off until a load); the tree
+    // is rebuilt, and the store refills the live sets from the memory.
+    f.state.roots = [node("A"), node("B")];
+    s.beforeSnapshot(true);
+    const t2 = treeOf(["A", "B"]);
+    f.state.roots = t2.roots;
+    s.afterLoad();
+    // After the rebuild, A must be visible: a node that was unflagged is not
+    // remembered. Before the fix this was hidden again.
+    assert.ok(!s.has(t2.byName.A, "hidden"), "A is visible after a rebuild");
+    assert.ok(!s.has(t2.byName.B, "hidden"), "B is not hidden");
+    // The memory no longer holds A: a rebuild with a fresh load drops it.
+    const t3 = treeOf(["A", "B"]);
+    f.state.roots = t3.roots;
+    s.afterLoad();
+    assert.ok(!s.has(t3.byName.A, "hidden"), "A is still visible after a second rebuild");
+});
+
+// (b) the plan's reused-name case: a remembered flag for key K survives the
+// removal of the node that held it, and a NEW node that resolves to the same
+// key K keeps that flag (the entry was not erased).
+test("Plan #1 (b): a reused name keeps the remembered flag for key K", async () => {
+    // Start with K flagged and some other node B live.
+    const t = treeOf(["K", "B"]);
+    const f = fake({ roots: t.roots });
+    const s = store(f);
+    await s.sceneOpened("assets/scenes/main.scene.json");
+    s.set([t.byName.K], "hidden", true);
+    // Remove K (and B) and add a NEW node that also resolves to key "K".
+    // The new K is a fresh object; it has never carried the flag.
+    const t2 = treeOf(["K", "B"]);
+    f.state.roots = t2.roots;
+    // Snapshot, then load the new tree: the key "K" is now a fresh node.
+    s.beforeSnapshot(true);
+    s.afterLoad();
+    // The remembered flag for "K" must still apply to the new node.
+    assert.ok(s.has(t2.byName.K, "hidden"),
+        "the reused name K keeps the remembered flag (entry not erased)");
+});
+
+// (c) drop-node case: a flagged node that is removed leaves no key in the
+// saved flags (a destroyed object is not in the live tree, so the file cannot
+// see it — DW-4.4b / DW-2.3), while the memory keeps its entry so an undo can
+// restore it (DW-1.2 "drop the object, capture → flagsOf still answers";
+// DW-2.1). A memory entry is forgotten only for a still-live node that was
+// flagged and then unflagged (case a); a removed node is never forgotten.
+test("Plan #1 (c): a removed node leaves no saved entry but is kept for undo", async () => {
+    const t = treeOf(["A", "B"]);
+    const f = fake({ roots: t.roots });
+    const s = store(f);
+    await s.sceneOpened("assets/scenes/main.scene.json");
+    s.set([t.byName.A], "hidden", true);
+    // Remove A: a plain capture sees it gone from the live tree.
+    f.state.roots = [node("B")];
+    s.beforeSnapshot(false);
+    // The saved flags carry no key for the destroyed A: the live tree is the
+    // truth, so nothing remembers removed A for the file.
+    assert.deepEqual(s.flags().hidden, [], "no saved hidden key for the removed A");
+    // The memory still remembers A, so an undo that rebuilds it re-applies the
+    // flag (DW-1.2, DW-2.1): a removed node is not erased from the memory.
+    const t2 = treeOf(["A", "B"]);
+    f.state.roots = t2.roots;
+    s.afterLoad();
+    assert.ok(s.has(t2.byName.A, "hidden"), "the undo of the removal restores A hidden");
+    assert.ok(!s.has(t2.byName.B, "hidden"), "B is not hidden");
+});
+
+// (d) a save between the hide and the unhide must not pin A: it was live and is
+// unflagged now, so the next load does not re-apply hidden to it.
+test("Plan #1 (d): a save between hide and unhide does not re-apply the flag", async () => {
+    const t = treeOf(["A", "B"]);
+    const f = fake({ roots: t.roots });
+    const s = store(f);
+    await s.sceneOpened("assets/scenes/main.scene.json");
+    s.set([t.byName.A], "hidden", true);
+    s.beforeSnapshot(false); // a normal save mid-way records A as hidden
+    s.set([t.byName.A], "hidden", false);
+    s.beforeSnapshot(true); // then a clearing snapshot before the reload
+    const t2 = treeOf(["A", "B"]);
+    f.state.roots = t2.roots;
+    s.afterLoad();
+    assert.ok(!s.has(t2.byName.A, "hidden"), "A stays visible after the reload");
+});
+
+// (e) hide, unhide, hide again: the flag is on again, so the reload re-applies
+// it. The toggle-off is not remembered as an erasure of the live key.
+test("Plan #1 (e): a re-hidden node is hidden again after the reload", async () => {
+    const t = treeOf(["A", "B"]);
+    const f = fake({ roots: t.roots });
+    const s = store(f);
+    await s.sceneOpened("assets/scenes/main.scene.json");
+    s.set([t.byName.A], "hidden", true);
+    s.set([t.byName.A], "hidden", false);
+    s.set([t.byName.A], "hidden", true);
+    s.beforeSnapshot(true);
+    const t2 = treeOf(["A", "B"]);
+    f.state.roots = t2.roots;
+    s.afterLoad();
+    assert.ok(s.has(t2.byName.A, "hidden"), "A is hidden again after the reload");
+    assert.ok(!s.has(t2.byName.B, "hidden"), "B is not hidden");
+});
+
+// flagsOf hands out a copy: a caller mutating the returned set cannot corrupt
+// the memory (the review's finding 2).
+test("flagsOf returns a copy, never the memory's own set", () => {
+    const m = new ViewMemory();
+    m.capture(new Map([["A", new Set(["hidden"])]]));
+    const got = m.flagsOf("A");
+    assert.deepEqual([...got], ["hidden"], "the remembered flag is returned");
+    got.add("locked"); // a caller's `ReadonlySet` is only readonly to TypeScript
+    assert.deepEqual([...m.flagsOf("A")], ["hidden"], "the memory did not change");
+    assert.equal(m.flagsOf("missing").size, 0, "an unknown key answers an empty set");
 });

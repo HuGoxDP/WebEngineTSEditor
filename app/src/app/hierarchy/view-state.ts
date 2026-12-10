@@ -96,19 +96,22 @@ export function keysOf<T>(
 
 /**
  * The flags remembered between scene rebuilds, by key. `capture` sets the
- * flags of every live key, or deletes an entry when the live set is empty —
- * so a reused name does not erase a remembered flag for another key. Keys not
- * in `live` stay.
+ * flags of every live key. A key whose live set is empty is deleted only when
+ * the caller marks it in `forget` — the store marks a key that was still in a
+ * live set before this capture (its node was flagged earlier), so a removed
+ * node's entry is dropped but a reused name cannot erase a remembered flag for
+ * another object. Keys not in `live` stay.
  */
 export class ViewMemory {
     private _flags = new Map<string, Set<ViewFlag>>();
 
     /**
-     * For every key in `live`, set its flags. A key whose set is empty is
-     * forgotten only when the caller marks it in `forget` (its node was flagged
-     * earlier and now carries nothing); otherwise the empty set leaves the
-     * entry alone, so a reused name cannot erase a remembered flag (binding
-     * note #1). Keys not in `live` are kept.
+     * For every key in `live`, set its flags. A key marked in `forget` whose
+     * live set is empty (or that is not in `live` at all) is deleted — its node
+     * was flagged earlier and now carries nothing. A key in `forget` that is
+     * still flagged stays. A key not in `live` and not in `forget` is kept, so
+     * a reused name cannot erase a remembered flag for another object (binding
+     * note #1).
      */
     capture(
         live: ReadonlyMap<string, ReadonlySet<ViewFlag>>,
@@ -116,13 +119,18 @@ export class ViewMemory {
     ): void {
         for (const [key, set] of live) {
             if (set.size > 0) this._flags.set(key, new Set(set));
-            else if (forget.has(key)) this._flags.delete(key);
+        }
+        for (const key of forget) {
+            const set = live.get(key);
+            if (set === undefined || set.size === 0) this._flags.delete(key);
         }
     }
 
-    /** The flags remembered for a key, empty when none. */
+    /** The flags remembered for a key, empty when none. A copy: callers may
+     * add to it freely; the memory's own set is never handed out. */
     flagsOf(key: string): ReadonlySet<ViewFlag> {
-        return this._flags.get(key) ?? new Set<ViewFlag>();
+        const set = this._flags.get(key);
+        return set === undefined ? new Set<ViewFlag>() : new Set(set);
     }
 
     /** Replaces every remembered flag with the scene's. */
@@ -323,13 +331,18 @@ export class ViewStore<T> {
     private _prevKeys: Map<T, { key: string; parentKey: string }> | null = null;
     // The current live tree, in the same shape.
     private _curKeys: Map<T, { key: string; parentKey: string }> = new Map();
-    // Nodes that sat in a live set at some point: only they may have their
-    // remembered flags forgotten when they no longer carry one.
-    private readonly _wasFlagged = new WeakSet<object>();
     // Every key a live node carried in this scene. A remembered key that was
     // never live here came from the file at open: another content version may
     // hold that object, so a save keeps the entry.
     private readonly _everLive = new Set<string>();
+    // A key that has been in a live set at some point (its node was flagged).
+    // Such a key may be forgotten when it carries nothing now; a key that was
+    // never flagged (a reused name) must not erase a remembered flag.
+    private readonly _flaggedEver = new Set<string>();
+    // Nodes that sat in a live set at some point. Tells a node whose flag was
+    // turned off (forget its key) from a new node reusing the same name (keep
+    // the remembered flag of the object it replaced).
+    private readonly _wasFlagged = new WeakSet<object>();
     private _path: string | null = null;
     private _captureOff = false;
     private _openToken = 0;
@@ -372,7 +385,6 @@ export class ViewStore<T> {
             const has = set.has(node);
             if (on && !has) {
                 set.add(node);
-                this._wasFlagged.add(node as object);
                 changed = true;
             } else if (!on && has) { set.delete(node); changed = true; }
         }
@@ -498,6 +510,7 @@ export class ViewStore<T> {
         this._prevKeys = null;
         this._curKeys = new Map();
         this._everLive.clear();
+        this._flaggedEver.clear();
     }
 
     // The live tree's flags for the open scene, over live nodes only, lists
@@ -592,26 +605,49 @@ export class ViewStore<T> {
     // the tree just underwent.
     private _capture(): void {
         if (this._ports.playing() || this._captureOff) return;
-        // Nothing to capture when every live set and the memory are empty.
-        if (!this._hasAnyLive() && this._memory.isEmpty()) return;
         this._refreshLive();
         this._followRenames();
-        this._memory.capture(this._capturable());
+        const live = this._liveFlags();
+        // Record what is flagged now, so a later capture can tell a node that
+        // was flagged (and may be forgotten) from a new node reusing the name.
+        const nodesByKey = new Map<string, T>();
+        for (const [node, record] of this._curKeys) nodesByKey.set(record.key, node);
+        for (const key of live.keys()) {
+            this._flaggedEver.add(key);
+            const node = nodesByKey.get(key);
+            if (node !== undefined) this._wasFlagged.add(node as object);
+        }
+        const forget = this._forgettable(live, nodesByKey);
+        // Nothing to capture when every live set and the memory are empty.
+        if (!this._hasAnyLive() && this._memory.isEmpty()) return;
+        this._memory.capture(live, forget);
     }
 
-    // The map a capture hands to the memory: the live keys with their flags,
-    // minus a live key that carries nothing and whose node never sat in a set.
-    // Such a key belongs to a reused name; it must not erase a flag remembered
-    // for the deleted object of that name.
-    private _capturable(): Map<string, Set<ViewFlag>> {
-        const live = this._liveFlags();
-        for (const [node, record] of this._curKeys) {
-            const set = live.get(record.key);
-            if (set === undefined || set.size > 0) continue;
-            if (this._wasFlagged.has(node as object)) continue;
-            live.delete(record.key);
+    // The keys this capture may forget: a key that was flagged earlier
+    // (`_flaggedEver`) and carries nothing now. Per binding plan note #1 (a
+    // reused name must not erase a remembered flag) the deletion is allowed
+    // ONLY for a key whose own node was flagged in a set earlier:
+    //  - a still-live node that was flagged and now is not → forget its key
+    //    (the hide → unhide case: the next rebuild must not re-apply it);
+    //  - a removed key (no live node) is NEVER forgotten — a destroyed object's
+    //    entry must survive so undo (DW-2.1) and a reopen (DW-4.5) find it
+    //    again, and so does a renamed-away key (DW-2.2);
+    //  - a reused name (a live node that was never flagged) keeps the flag the
+    //    object it replaced remembered (DW-2.3 / DW-1.2).
+    private _forgettable(
+        live: ReadonlyMap<string, ReadonlySet<ViewFlag>>,
+        nodesByKey: ReadonlyMap<string, T>,
+    ): Set<string> {
+        const out = new Set<string>();
+        for (const key of this._flaggedEver) {
+            const set = live.get(key);
+            if (set !== undefined && set.size > 0) continue; // still flagged: keep
+            const node = nodesByKey.get(key);
+            if (node === undefined) continue;                 // removed/renamed: keep (undo/reopen)
+            if (this._wasFlagged.has(node as object)) out.add(key); // was flagged, now not: drop
+            // else: reused name, this node was never flagged: keep
         }
-        return live;
+        return out;
     }
 
     private _hasAnyLive(): boolean {
@@ -628,13 +664,16 @@ export class ViewStore<T> {
     }
 
     // Add the memory's flags to the live sets, by key. A node not live keeps its
-    // memory entry but is not in any set (destroyed objects drop out).
+    // memory entry but is not in any set (destroyed objects drop out). A node
+    // refilled here sat in a live set (via the memory), so it counts as flagged:
+    // unflagging it later may forget its key.
     private _addMemoryToSets(): void {
         this._refreshLive();
         for (const [node, record] of this._curKeys) {
             const flags = this._memory.flagsOf(record.key);
             if (flags.size === 0) continue;
             this._wasFlagged.add(node as object);
+            this._flaggedEver.add(record.key);
             for (const flag of flags) this._setOf(flag).add(node);
         }
     }
@@ -660,7 +699,7 @@ export class ViewStore<T> {
             loaded = await job.load.promise;
             // 2. When the read was still in flight at creation, fold in its flags.
             if (job.loadWasPending && loaded !== null && !loaded.rejected && !loaded.foreign && loaded.flags !== null) {
-                this._mergeInto(job.flags, loaded.flags, job.path);
+                this._mergeInto(job.flags, loaded.flags);
             }
         }
         // 3. A rejected read: no write of this token ever runs.
@@ -707,8 +746,9 @@ export class ViewStore<T> {
     }
 
     // Fold `other`'s flags for `path` into `target`, de-duplicating keys.
-    private _mergeInto(target: SceneFlags, other: SceneFlags, path: string): void {
-        // `other` is one scene's flags; merge it under `path`'s entry.
+    private _mergeInto(target: SceneFlags, other: SceneFlags): void {
+        // `other` holds the flags the open loaded for the very scene this job
+        // writes: add each to `target` before the write.
         for (const flag of VIEW_FLAGS) {
             const have = new Set(target[flag]);
             for (const key of other[flag]) have.add(key);
